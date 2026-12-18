@@ -1,4 +1,8 @@
-# KyUI
+<p align="center">
+  <img src="web/public/kyorux-symbol.svg" alt="Kyorux" width="140">
+</p>
+
+<h1 align="center">KyUI</h1>
 
 KyUI is the open source admin console for
 [Kyorux API Gateway](https://kyorux.com/), the API gateway that runs your Kong
