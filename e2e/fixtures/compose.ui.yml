@@ -1,0 +1,14 @@
+services:
+  kyorux:
+    environment:
+      KONG_KYORUX_ADMIN_AUTH_TOKENS: ${KYORUX_CONSOLE_TOKEN_LINE},${KYORUX_READER_TOKEN_LINE}
+  kyorux-dbless:
+    image: ${KYORUX_IMAGE}
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /tmp/ui-fixture.yml
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+      KONG_KYORUX_ADMIN_AUTH: "on"
+      KONG_KYORUX_ADMIN_AUTH_TOKENS: ${KYORUX_CONSOLE_TOKEN_LINE}
+    volumes:
+      - ./e2e/fixtures/dbless.yml:/tmp/ui-fixture.yml:ro

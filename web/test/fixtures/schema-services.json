@@ -1,0 +1,259 @@
+{
+    "fields": [
+        {
+            "id": {
+                "type": "string",
+                "uuid": true,
+                "auto": true,
+                "description": "A string representing a UUID (universally unique identifier)."
+            }
+        },
+        {
+            "created_at": {
+                "type": "integer",
+                "auto": true,
+                "description": "An integer representing an automatic Unix timestamp in seconds.",
+                "timestamp": true
+            }
+        },
+        {
+            "updated_at": {
+                "type": "integer",
+                "auto": true,
+                "description": "An integer representing an automatic Unix timestamp in seconds.",
+                "timestamp": true
+            }
+        },
+        {
+            "name": {
+                "type": "string",
+                "unique": true,
+                "description": "A unique string representing a UTF-8 encoded name."
+            }
+        },
+        {
+            "retries": {
+                "type": "integer",
+                "between": [
+                    0,
+                    32767
+                ],
+                "description": "The number of retries to execute upon failure to proxy.",
+                "default": 5
+            }
+        },
+        {
+            "protocol": {
+                "required": true,
+                "one_of": [
+                    "grpc",
+                    "grpcs",
+                    "http",
+                    "https",
+                    "tcp",
+                    "tls",
+                    "tls_passthrough",
+                    "udp"
+                ],
+                "description": "A string representing a protocol, such as HTTP or HTTPS.",
+                "default": "http",
+                "type": "string"
+            }
+        },
+        {
+            "host": {
+                "required": true,
+                "description": "A string representing a host name, such as example.com.",
+                "type": "string"
+            }
+        },
+        {
+            "port": {
+                "required": true,
+                "description": "An integer representing a port number between 0 and 65535, inclusive.",
+                "default": 80,
+                "type": "integer",
+                "between": [
+                    0,
+                    65535
+                ]
+            }
+        },
+        {
+            "path": {
+                "type": "string",
+                "starts_with": "/",
+                "description": "A string representing a URL path, such as /path/to/resource. Must start with a forward slash (/) and must not contain empty segments (i.e., two consecutive forward slashes).",
+                "match_none": [
+                    {
+                        "err": "must not have empty segments",
+                        "pattern": "//"
+                    }
+                ]
+            }
+        },
+        {
+            "connect_timeout": {
+                "type": "integer",
+                "between": [
+                    1,
+                    2147483646
+                ],
+                "default": 60000
+            }
+        },
+        {
+            "write_timeout": {
+                "type": "integer",
+                "between": [
+                    1,
+                    2147483646
+                ],
+                "default": 60000
+            }
+        },
+        {
+            "read_timeout": {
+                "type": "integer",
+                "between": [
+                    1,
+                    2147483646
+                ],
+                "default": 60000
+            }
+        },
+        {
+            "tags": {
+                "type": "set",
+                "elements": {
+                    "type": "string",
+                    "description": "A string representing a tag.",
+                    "required": true
+                },
+                "description": "A set of strings representing tags."
+            }
+        },
+        {
+            "client_certificate": {
+                "type": "foreign",
+                "reference": "certificates",
+                "description": "Certificate to be used as client certificate while TLS handshaking to the upstream server."
+            }
+        },
+        {
+            "tls_verify": {
+                "description": "Whether to enable verification of upstream server TLS certificate. If not set, the global level config `proxy_ssl_verify` will be used.",
+                "type": "boolean"
+            }
+        },
+        {
+            "tls_verify_depth": {
+                "type": "integer",
+                "between": [
+                    0,
+                    64
+                ],
+                "description": "Maximum depth of chain while verifying Upstream server's TLS certificate.",
+                "default": null
+            }
+        },
+        {
+            "ca_certificates": {
+                "type": "array",
+                "description": "Array of CA Certificate object UUIDs that are used to build the trust store while verifying upstream server's TLS certificate.",
+                "elements": {
+                    "type": "string",
+                    "uuid": true
+                }
+            }
+        },
+        {
+            "enabled": {
+                "type": "boolean",
+                "required": true,
+                "description": "Whether the Service is active. ",
+                "default": true
+            }
+        }
+    ],
+    "entity_checks": [
+        {
+            "conditional": {
+                "if_field": "protocol",
+                "if_match": {
+                    "one_of": [
+                        "tcp",
+                        "tls",
+                        "udp",
+                        "grpc",
+                        "grpcs"
+                    ]
+                },
+                "then_match": {
+                    "eq": null
+                },
+                "then_field": "path"
+            }
+        },
+        {
+            "conditional": {
+                "if_field": "protocol",
+                "if_match": {
+                    "not_one_of": [
+                        "https",
+                        "tls"
+                    ]
+                },
+                "then_match": {
+                    "eq": null
+                },
+                "then_field": "client_certificate"
+            }
+        },
+        {
+            "conditional": {
+                "if_field": "protocol",
+                "if_match": {
+                    "not_one_of": [
+                        "https",
+                        "tls"
+                    ]
+                },
+                "then_match": {
+                    "eq": null
+                },
+                "then_field": "tls_verify"
+            }
+        },
+        {
+            "conditional": {
+                "if_field": "protocol",
+                "if_match": {
+                    "not_one_of": [
+                        "https",
+                        "tls"
+                    ]
+                },
+                "then_match": {
+                    "eq": null
+                },
+                "then_field": "tls_verify_depth"
+            }
+        },
+        {
+            "conditional": {
+                "if_field": "protocol",
+                "if_match": {
+                    "not_one_of": [
+                        "https",
+                        "tls"
+                    ]
+                },
+                "then_match": {
+                    "eq": null
+                },
+                "then_field": "ca_certificates"
+            }
+        }
+    ]
+}

@@ -1,0 +1,925 @@
+{
+    "fields": [
+        {
+            "id": {
+                "type": "string",
+                "uuid": true,
+                "auto": true,
+                "description": "A string representing a UUID (universally unique identifier)."
+            }
+        },
+        {
+            "created_at": {
+                "type": "integer",
+                "auto": true,
+                "description": "An integer representing an automatic Unix timestamp in seconds.",
+                "timestamp": true
+            }
+        },
+        {
+            "name": {
+                "type": "string",
+                "unique": true,
+                "description": "This is a hostname, which must be equal to the host of a Service.",
+                "required": true
+            }
+        },
+        {
+            "updated_at": {
+                "type": "integer",
+                "auto": true,
+                "description": "An integer representing an automatic Unix timestamp in seconds.",
+                "timestamp": true
+            }
+        },
+        {
+            "algorithm": {
+                "type": "string",
+                "one_of": [
+                    "consistent-hashing",
+                    "least-connections",
+                    "round-robin",
+                    "latency"
+                ],
+                "description": "Which load balancing algorithm to use.",
+                "default": "round-robin"
+            }
+        },
+        {
+            "hash_on": {
+                "type": "string",
+                "one_of": [
+                    "none",
+                    "consumer",
+                    "ip",
+                    "header",
+                    "cookie",
+                    "path",
+                    "query_arg",
+                    "uri_capture"
+                ],
+                "default": "none"
+            }
+        },
+        {
+            "hash_fallback": {
+                "type": "string",
+                "one_of": [
+                    "none",
+                    "consumer",
+                    "ip",
+                    "header",
+                    "cookie",
+                    "path",
+                    "query_arg",
+                    "uri_capture"
+                ],
+                "default": "none"
+            }
+        },
+        {
+            "hash_on_header": {
+                "type": "string",
+                "description": "A string representing an HTTP header name."
+            }
+        },
+        {
+            "hash_fallback_header": {
+                "type": "string",
+                "description": "A string representing an HTTP header name."
+            }
+        },
+        {
+            "hash_on_cookie": {
+                "type": "string",
+                "description": "The cookie name to take the value from as hash input."
+            }
+        },
+        {
+            "hash_on_cookie_path": {
+                "type": "string",
+                "description": "A string representing a URL path, such as /path/to/resource. Must start with a forward slash (/) and must not contain empty segments (i.e., two consecutive forward slashes).",
+                "default": "/",
+                "match_none": [
+                    {
+                        "err": "must not have empty segments",
+                        "pattern": "//"
+                    }
+                ],
+                "starts_with": "/"
+            }
+        },
+        {
+            "hash_on_query_arg": {
+                "type": "string",
+                "len_min": 1
+            }
+        },
+        {
+            "hash_fallback_query_arg": {
+                "type": "string",
+                "len_min": 1
+            }
+        },
+        {
+            "hash_on_uri_capture": {
+                "type": "string",
+                "len_min": 1
+            }
+        },
+        {
+            "hash_fallback_uri_capture": {
+                "type": "string",
+                "len_min": 1
+            }
+        },
+        {
+            "slots": {
+                "type": "integer",
+                "between": [
+                    10,
+                    65536
+                ],
+                "description": "The number of slots in the load balancer algorithm.",
+                "default": 10000
+            }
+        },
+        {
+            "healthchecks": {
+                "type": "record",
+                "fields": [
+                    {
+                        "active": {
+                            "type": "record",
+                            "fields": [
+                                {
+                                    "type": {
+                                        "type": "string",
+                                        "one_of": [
+                                            "tcp",
+                                            "http",
+                                            "https",
+                                            "grpc",
+                                            "grpcs"
+                                        ],
+                                        "default": "http"
+                                    }
+                                },
+                                {
+                                    "headers": {
+                                        "required": false,
+                                        "description": "A map of header names to arrays of header values.",
+                                        "type": "map",
+                                        "keys": {
+                                            "type": "string",
+                                            "description": "A string representing an HTTP header name."
+                                        },
+                                        "values": {
+                                            "type": "array",
+                                            "elements": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    }
+                                },
+                                {
+                                    "https_sni": {
+                                        "required": false,
+                                        "description": "A string representing an SNI (server name indication) value for TLS.",
+                                        "type": "string"
+                                    }
+                                },
+                                {
+                                    "https_verify_certificate": {
+                                        "type": "boolean",
+                                        "required": true,
+                                        "default": true
+                                    }
+                                },
+                                {
+                                    "timeout": {
+                                        "type": "number",
+                                        "between": [
+                                            0,
+                                            65535
+                                        ],
+                                        "default": 1
+                                    }
+                                },
+                                {
+                                    "concurrency": {
+                                        "type": "integer",
+                                        "between": [
+                                            1,
+                                            2147483648
+                                        ],
+                                        "default": 10
+                                    }
+                                },
+                                {
+                                    "healthy": {
+                                        "type": "record",
+                                        "fields": [
+                                            {
+                                                "http_statuses": {
+                                                    "type": "array",
+                                                    "elements": {
+                                                        "type": "integer",
+                                                        "between": [
+                                                            100,
+                                                            999
+                                                        ]
+                                                    },
+                                                    "default": [
+                                                        200,
+                                                        302
+                                                    ]
+                                                }
+                                            },
+                                            {
+                                                "interval": {
+                                                    "type": "number",
+                                                    "between": [
+                                                        0,
+                                                        65535
+                                                    ],
+                                                    "default": 0
+                                                }
+                                            },
+                                            {
+                                                "successes": {
+                                                    "type": "integer",
+                                                    "between": [
+                                                        0,
+                                                        255
+                                                    ],
+                                                    "default": 0
+                                                }
+                                            }
+                                        ],
+                                        "required": true,
+                                        "default": {
+                                            "http_statuses": [
+                                                200,
+                                                302
+                                            ],
+                                            "interval": 0,
+                                            "successes": 0
+                                        }
+                                    }
+                                },
+                                {
+                                    "unhealthy": {
+                                        "type": "record",
+                                        "fields": [
+                                            {
+                                                "timeouts": {
+                                                    "type": "integer",
+                                                    "between": [
+                                                        0,
+                                                        255
+                                                    ],
+                                                    "default": 0
+                                                }
+                                            },
+                                            {
+                                                "http_statuses": {
+                                                    "type": "array",
+                                                    "elements": {
+                                                        "type": "integer",
+                                                        "between": [
+                                                            100,
+                                                            999
+                                                        ]
+                                                    },
+                                                    "default": [
+                                                        429,
+                                                        404,
+                                                        500,
+                                                        501,
+                                                        502,
+                                                        503,
+                                                        504,
+                                                        505
+                                                    ]
+                                                }
+                                            },
+                                            {
+                                                "http_failures": {
+                                                    "type": "integer",
+                                                    "between": [
+                                                        0,
+                                                        255
+                                                    ],
+                                                    "default": 0
+                                                }
+                                            },
+                                            {
+                                                "interval": {
+                                                    "type": "number",
+                                                    "between": [
+                                                        0,
+                                                        65535
+                                                    ],
+                                                    "default": 0
+                                                }
+                                            },
+                                            {
+                                                "tcp_failures": {
+                                                    "type": "integer",
+                                                    "between": [
+                                                        0,
+                                                        255
+                                                    ],
+                                                    "default": 0
+                                                }
+                                            }
+                                        ],
+                                        "required": true,
+                                        "default": {
+                                            "timeouts": 0,
+                                            "http_statuses": [
+                                                429,
+                                                404,
+                                                500,
+                                                501,
+                                                502,
+                                                503,
+                                                504,
+                                                505
+                                            ],
+                                            "http_failures": 0,
+                                            "interval": 0,
+                                            "tcp_failures": 0
+                                        }
+                                    }
+                                },
+                                {
+                                    "http_path": {
+                                        "type": "string",
+                                        "description": "A string representing a URL path, such as /path/to/resource. Must start with a forward slash (/) and must not contain empty segments (i.e., two consecutive forward slashes).",
+                                        "default": "/",
+                                        "match_none": [
+                                            {
+                                                "err": "must not have empty segments",
+                                                "pattern": "//"
+                                            }
+                                        ],
+                                        "starts_with": "/"
+                                    }
+                                }
+                            ],
+                            "required": true,
+                            "default": {
+                                "type": "http",
+                                "timeout": 1,
+                                "concurrency": 10,
+                                "https_verify_certificate": true,
+                                "healthy": {
+                                    "http_statuses": [
+                                        200,
+                                        302
+                                    ],
+                                    "interval": 0,
+                                    "successes": 0
+                                },
+                                "unhealthy": {
+                                    "timeouts": 0,
+                                    "http_statuses": [
+                                        429,
+                                        404,
+                                        500,
+                                        501,
+                                        502,
+                                        503,
+                                        504,
+                                        505
+                                    ],
+                                    "http_failures": 0,
+                                    "interval": 0,
+                                    "tcp_failures": 0
+                                },
+                                "http_path": "/"
+                            }
+                        }
+                    },
+                    {
+                        "passive": {
+                            "type": "record",
+                            "fields": [
+                                {
+                                    "type": {
+                                        "type": "string",
+                                        "one_of": [
+                                            "tcp",
+                                            "http",
+                                            "https",
+                                            "grpc",
+                                            "grpcs"
+                                        ],
+                                        "default": "http"
+                                    }
+                                },
+                                {
+                                    "healthy": {
+                                        "type": "record",
+                                        "fields": [
+                                            {
+                                                "successes": {
+                                                    "type": "integer",
+                                                    "between": [
+                                                        0,
+                                                        255
+                                                    ],
+                                                    "default": 0
+                                                }
+                                            },
+                                            {
+                                                "http_statuses": {
+                                                    "type": "array",
+                                                    "elements": {
+                                                        "type": "integer",
+                                                        "between": [
+                                                            100,
+                                                            999
+                                                        ]
+                                                    },
+                                                    "default": [
+                                                        200,
+                                                        201,
+                                                        202,
+                                                        203,
+                                                        204,
+                                                        205,
+                                                        206,
+                                                        207,
+                                                        208,
+                                                        226,
+                                                        300,
+                                                        301,
+                                                        302,
+                                                        303,
+                                                        304,
+                                                        305,
+                                                        306,
+                                                        307,
+                                                        308
+                                                    ]
+                                                }
+                                            }
+                                        ],
+                                        "required": true,
+                                        "default": {
+                                            "http_statuses": [
+                                                200,
+                                                201,
+                                                202,
+                                                203,
+                                                204,
+                                                205,
+                                                206,
+                                                207,
+                                                208,
+                                                226,
+                                                300,
+                                                301,
+                                                302,
+                                                303,
+                                                304,
+                                                305,
+                                                306,
+                                                307,
+                                                308
+                                            ],
+                                            "successes": 0
+                                        }
+                                    }
+                                },
+                                {
+                                    "unhealthy": {
+                                        "type": "record",
+                                        "fields": [
+                                            {
+                                                "timeouts": {
+                                                    "type": "integer",
+                                                    "between": [
+                                                        0,
+                                                        255
+                                                    ],
+                                                    "default": 0
+                                                }
+                                            },
+                                            {
+                                                "http_statuses": {
+                                                    "type": "array",
+                                                    "elements": {
+                                                        "type": "integer",
+                                                        "between": [
+                                                            100,
+                                                            999
+                                                        ]
+                                                    },
+                                                    "default": [
+                                                        429,
+                                                        500,
+                                                        503
+                                                    ]
+                                                }
+                                            },
+                                            {
+                                                "http_failures": {
+                                                    "type": "integer",
+                                                    "between": [
+                                                        0,
+                                                        255
+                                                    ],
+                                                    "default": 0
+                                                }
+                                            },
+                                            {
+                                                "tcp_failures": {
+                                                    "type": "integer",
+                                                    "between": [
+                                                        0,
+                                                        255
+                                                    ],
+                                                    "default": 0
+                                                }
+                                            }
+                                        ],
+                                        "required": true,
+                                        "default": {
+                                            "timeouts": 0,
+                                            "http_statuses": [
+                                                429,
+                                                500,
+                                                503
+                                            ],
+                                            "http_failures": 0,
+                                            "tcp_failures": 0
+                                        }
+                                    }
+                                }
+                            ],
+                            "required": true,
+                            "default": {
+                                "type": "http",
+                                "healthy": {
+                                    "http_statuses": [
+                                        200,
+                                        201,
+                                        202,
+                                        203,
+                                        204,
+                                        205,
+                                        206,
+                                        207,
+                                        208,
+                                        226,
+                                        300,
+                                        301,
+                                        302,
+                                        303,
+                                        304,
+                                        305,
+                                        306,
+                                        307,
+                                        308
+                                    ],
+                                    "successes": 0
+                                },
+                                "unhealthy": {
+                                    "timeouts": 0,
+                                    "http_statuses": [
+                                        429,
+                                        500,
+                                        503
+                                    ],
+                                    "http_failures": 0,
+                                    "tcp_failures": 0
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "threshold": {
+                            "type": "number",
+                            "between": [
+                                0,
+                                100
+                            ],
+                            "default": 0
+                        }
+                    }
+                ],
+                "description": "The array of healthchecks.",
+                "default": {
+                    "active": {
+                        "type": "http",
+                        "timeout": 1,
+                        "concurrency": 10,
+                        "https_verify_certificate": true,
+                        "healthy": {
+                            "http_statuses": [
+                                200,
+                                302
+                            ],
+                            "interval": 0,
+                            "successes": 0
+                        },
+                        "unhealthy": {
+                            "timeouts": 0,
+                            "http_statuses": [
+                                429,
+                                404,
+                                500,
+                                501,
+                                502,
+                                503,
+                                504,
+                                505
+                            ],
+                            "http_failures": 0,
+                            "interval": 0,
+                            "tcp_failures": 0
+                        },
+                        "http_path": "/"
+                    },
+                    "passive": {
+                        "type": "http",
+                        "healthy": {
+                            "http_statuses": [
+                                200,
+                                201,
+                                202,
+                                203,
+                                204,
+                                205,
+                                206,
+                                207,
+                                208,
+                                226,
+                                300,
+                                301,
+                                302,
+                                303,
+                                304,
+                                305,
+                                306,
+                                307,
+                                308
+                            ],
+                            "successes": 0
+                        },
+                        "unhealthy": {
+                            "timeouts": 0,
+                            "http_statuses": [
+                                429,
+                                500,
+                                503
+                            ],
+                            "http_failures": 0,
+                            "tcp_failures": 0
+                        }
+                    }
+                },
+                "required": true
+            }
+        },
+        {
+            "tags": {
+                "type": "set",
+                "elements": {
+                    "type": "string",
+                    "description": "A string representing a tag.",
+                    "required": true
+                },
+                "description": "A set of strings representing tags."
+            }
+        },
+        {
+            "host_header": {
+                "type": "string",
+                "description": "A string representing a host name with an optional port number, such as example.com or example.com:8080."
+            }
+        },
+        {
+            "client_certificate": {
+                "type": "foreign",
+                "reference": "certificates",
+                "description": "If set, the certificate to be used as client certificate while TLS handshaking to the upstream server."
+            }
+        },
+        {
+            "use_srv_name": {
+                "type": "boolean",
+                "description": "If set, the balancer will use SRV hostname.",
+                "default": false
+            }
+        }
+    ],
+    "entity_checks": [
+        {
+            "conditional": {
+                "if_field": "hash_on",
+                "if_match": {
+                    "match": "^header$"
+                },
+                "then_match": {
+                    "required": true
+                },
+                "then_field": "hash_on_header"
+            }
+        },
+        {
+            "conditional": {
+                "if_field": "hash_fallback",
+                "if_match": {
+                    "match": "^header$"
+                },
+                "then_match": {
+                    "required": true
+                },
+                "then_field": "hash_fallback_header"
+            }
+        },
+        {
+            "conditional": {
+                "if_field": "hash_on",
+                "if_match": {
+                    "match": "^cookie$"
+                },
+                "then_match": {
+                    "required": true
+                },
+                "then_field": "hash_on_cookie"
+            }
+        },
+        {
+            "conditional": {
+                "if_field": "hash_fallback",
+                "if_match": {
+                    "match": "^cookie$"
+                },
+                "then_match": {
+                    "required": true
+                },
+                "then_field": "hash_on_cookie"
+            }
+        },
+        {
+            "conditional": {
+                "if_field": "hash_on",
+                "if_match": {
+                    "match": "^none$"
+                },
+                "then_match": {
+                    "one_of": [
+                        "none"
+                    ]
+                },
+                "then_field": "hash_fallback"
+            }
+        },
+        {
+            "conditional": {
+                "if_field": "hash_on",
+                "if_match": {
+                    "match": "^cookie$"
+                },
+                "then_match": {
+                    "one_of": [
+                        "none"
+                    ]
+                },
+                "then_field": "hash_fallback"
+            }
+        },
+        {
+            "conditional": {
+                "if_field": "hash_on",
+                "if_match": {
+                    "match": "^consumer$"
+                },
+                "then_match": {
+                    "one_of": [
+                        "none",
+                        "ip",
+                        "header",
+                        "cookie",
+                        "path",
+                        "query_arg",
+                        "uri_capture"
+                    ]
+                },
+                "then_field": "hash_fallback"
+            }
+        },
+        {
+            "conditional": {
+                "if_field": "hash_on",
+                "if_match": {
+                    "match": "^ip$"
+                },
+                "then_match": {
+                    "one_of": [
+                        "none",
+                        "consumer",
+                        "header",
+                        "cookie",
+                        "path",
+                        "query_arg",
+                        "uri_capture"
+                    ]
+                },
+                "then_field": "hash_fallback"
+            }
+        },
+        {
+            "conditional": {
+                "if_field": "hash_on",
+                "if_match": {
+                    "match": "^path$"
+                },
+                "then_match": {
+                    "one_of": [
+                        "none",
+                        "consumer",
+                        "header",
+                        "cookie",
+                        "query_arg",
+                        "ip",
+                        "uri_capture"
+                    ]
+                },
+                "then_field": "hash_fallback"
+            }
+        },
+        {
+            "distinct": [
+                "hash_on_header",
+                "hash_fallback_header"
+            ]
+        },
+        {
+            "conditional": {
+                "if_field": "hash_on",
+                "if_match": {
+                    "match": "^query_arg$"
+                },
+                "then_match": {
+                    "required": true
+                },
+                "then_field": "hash_on_query_arg"
+            }
+        },
+        {
+            "conditional": {
+                "if_field": "hash_fallback",
+                "if_match": {
+                    "match": "^query_arg$"
+                },
+                "then_match": {
+                    "required": true
+                },
+                "then_field": "hash_fallback_query_arg"
+            }
+        },
+        {
+            "distinct": [
+                "hash_on_query_arg",
+                "hash_fallback_query_arg"
+            ]
+        },
+        {
+            "conditional": {
+                "if_field": "hash_on",
+                "if_match": {
+                    "match": "^uri_capture$"
+                },
+                "then_match": {
+                    "required": true
+                },
+                "then_field": "hash_on_uri_capture"
+            }
+        },
+        {
+            "conditional": {
+                "if_field": "hash_fallback",
+                "if_match": {
+                    "match": "^uri_capture$"
+                },
+                "then_match": {
+                    "required": true
+                },
+                "then_field": "hash_fallback_uri_capture"
+            }
+        },
+        {
+            "distinct": [
+                "hash_on_uri_capture",
+                "hash_fallback_uri_capture"
+            ]
+        }
+    ]
+}

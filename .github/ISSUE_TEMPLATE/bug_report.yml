@@ -1,0 +1,48 @@
+name: Bug report
+description: Report a problem you can reproduce in KyUI.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: KyUI version or image digest
+    validations:
+      required: true
+  - type: input
+    id: gateway
+    attributes:
+      label: Kyorux gateway version
+    validations:
+      required: true
+  - type: input
+    id: deployment
+    attributes:
+      label: Deployment
+      description: Include the platform, architecture, browser, and whether KyUI runs behind TLS or a proxy.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Redact secrets, tokens and sensitive details.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Redact secrets and sensitive details before sharing log excerpts or attachments.
+      render: text

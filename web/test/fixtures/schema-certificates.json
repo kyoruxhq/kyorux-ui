@@ -1,0 +1,116 @@
+{
+    "fields": [
+        {
+            "id": {
+                "type": "string",
+                "uuid": true,
+                "auto": true,
+                "description": "A string representing a UUID (universally unique identifier)."
+            }
+        },
+        {
+            "created_at": {
+                "type": "integer",
+                "auto": true,
+                "description": "An integer representing an automatic Unix timestamp in seconds.",
+                "timestamp": true
+            }
+        },
+        {
+            "updated_at": {
+                "type": "integer",
+                "auto": true,
+                "description": "An integer representing an automatic Unix timestamp in seconds.",
+                "timestamp": true
+            }
+        },
+        {
+            "cert": {
+                "required": true,
+                "referenceable": true,
+                "description": "A string representing a certificate.",
+                "type": "string"
+            }
+        },
+        {
+            "key": {
+                "required": true,
+                "referenceable": true,
+                "description": "A string representing a key.",
+                "type": "string",
+                "encrypted": true
+            }
+        },
+        {
+            "cert_alt": {
+                "required": false,
+                "referenceable": true,
+                "description": "A string representing a certificate.",
+                "type": "string"
+            }
+        },
+        {
+            "key_alt": {
+                "required": false,
+                "referenceable": true,
+                "description": "A string representing a key.",
+                "type": "string",
+                "encrypted": true
+            }
+        },
+        {
+            "tags": {
+                "type": "set",
+                "elements": {
+                    "type": "string",
+                    "description": "A string representing a tag.",
+                    "required": true
+                },
+                "description": "A set of strings representing tags."
+            }
+        },
+        {
+            "snis": {
+                "type": "array",
+                "required": false,
+                "elements": {
+                    "type": "string",
+                    "description": "A string representing a wildcard host name, such as *.example.com."
+                },
+                "transient": true
+            }
+        }
+    ],
+    "entity_checks": [
+        {
+            "mutually_required": [
+                "cert_alt",
+                "key_alt"
+            ]
+        },
+        {
+            "custom_entity_check": {
+                "field_sources": [
+                    "cert",
+                    "key"
+                ]
+            }
+        },
+        {
+            "custom_entity_check": {
+                "field_sources": [
+                    "cert_alt",
+                    "key_alt"
+                ]
+            }
+        },
+        {
+            "custom_entity_check": {
+                "field_sources": [
+                    "cert",
+                    "cert_alt"
+                ]
+            }
+        }
+    ]
+}

@@ -1,0 +1,225 @@
+# HELP kong_bandwidth_bytes Total bandwidth (ingress/egress) throughput in bytes
+# TYPE kong_bandwidth_bytes counter
+kong_bandwidth_bytes{service="catalog-api",route="products",direction="egress",workspace="default",consumer="metrics-demo"} 3370
+kong_bandwidth_bytes{service="catalog-api",route="products",direction="ingress",workspace="default",consumer="metrics-demo"} 1480
+kong_bandwidth_bytes{service="metrics-demo",route="metrics-demo",direction="egress",workspace="default",consumer="metrics-demo"} 108621
+kong_bandwidth_bytes{service="metrics-demo",route="metrics-demo",direction="ingress",workspace="default",consumer="metrics-demo"} 11732
+kong_bandwidth_bytes{service="orders-api",route="orders",direction="egress",workspace="default",consumer=""} 11040
+kong_bandwidth_bytes{service="orders-api",route="orders",direction="ingress",workspace="default",consumer=""} 3480
+# HELP kong_datastore_reachable Datastore reachable from Kong, 0 is unreachable
+# TYPE kong_datastore_reachable gauge
+kong_datastore_reachable 1
+# HELP kong_http_requests_total HTTP status codes per consumer/service/route in Kong
+# TYPE kong_http_requests_total counter
+kong_http_requests_total{service="catalog-api",route="products",code="503",source="kong",workspace="default",consumer="metrics-demo"} 10
+kong_http_requests_total{service="metrics-demo",route="metrics-demo",code="200",source="service",workspace="default",consumer="metrics-demo"} 81
+kong_http_requests_total{service="orders-api",route="orders",code="401",source="kong",workspace="default",consumer=""} 40
+# HELP kong_kong_latency_ms Latency added by Kong and enabled plugins for each service/route in Kong
+# TYPE kong_kong_latency_ms histogram
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="2"} 1
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="5"} 3
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="7"} 3
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="10"} 3
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="15"} 3
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="20"} 3
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="30"} 3
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="50"} 3
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="75"} 3
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="100"} 6
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="200"} 7
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="500"} 10
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="750"} 10
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="1000"} 10
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="3000"} 10
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="6000"} 10
+kong_kong_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="+Inf"} 10
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="1"} 30
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="2"} 45
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="5"} 63
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="7"} 64
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="10"} 66
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="15"} 67
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="20"} 69
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="30"} 69
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="50"} 69
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="75"} 69
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="100"} 69
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="200"} 69
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="500"} 69
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="750"} 69
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="1000"} 69
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="3000"} 69
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="6000"} 81
+kong_kong_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="+Inf"} 81
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="1"} 22
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="2"} 32
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="5"} 35
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="7"} 35
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="10"} 35
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="15"} 37
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="20"} 38
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="30"} 39
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="50"} 40
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="75"} 40
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="100"} 40
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="200"} 40
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="500"} 40
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="750"} 40
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="1000"} 40
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="3000"} 40
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="6000"} 40
+kong_kong_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="+Inf"} 40
+kong_kong_latency_ms_count{service="catalog-api",route="products",workspace="default"} 10
+kong_kong_latency_ms_count{service="metrics-demo",route="metrics-demo",workspace="default"} 81
+kong_kong_latency_ms_count{service="orders-api",route="orders",workspace="default"} 40
+kong_kong_latency_ms_sum{service="catalog-api",route="products",workspace="default"} 1199
+kong_kong_latency_ms_sum{service="metrics-demo",route="metrics-demo",workspace="default"} 40412
+kong_kong_latency_ms_sum{service="orders-api",route="orders",workspace="default"} 152
+# HELP kong_memory_lua_shared_dict_bytes Allocated slabs in bytes in a shared_dict
+# TYPE kong_memory_lua_shared_dict_bytes gauge
+kong_memory_lua_shared_dict_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong",kong_subsystem="http"} 40960
+kong_memory_lua_shared_dict_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_cluster_events",kong_subsystem="http"} 40960
+kong_memory_lua_shared_dict_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_core_db_cache",kong_subsystem="http"} 811008
+kong_memory_lua_shared_dict_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_core_db_cache_miss",kong_subsystem="http"} 90112
+kong_memory_lua_shared_dict_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_db_cache",kong_subsystem="http"} 798720
+kong_memory_lua_shared_dict_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_db_cache_miss",kong_subsystem="http"} 86016
+kong_memory_lua_shared_dict_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_healthchecks",kong_subsystem="http"} 45056
+kong_memory_lua_shared_dict_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_locks",kong_subsystem="http"} 61440
+kong_memory_lua_shared_dict_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_rate_limiting_counters",kong_subsystem="http"} 86016
+kong_memory_lua_shared_dict_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_secrets",kong_subsystem="http"} 40960
+kong_memory_lua_shared_dict_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="prometheus_metrics",kong_subsystem="http"} 77824
+# HELP kong_memory_lua_shared_dict_total_bytes Total capacity in bytes of a shared_dict
+# TYPE kong_memory_lua_shared_dict_total_bytes gauge
+kong_memory_lua_shared_dict_total_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong",kong_subsystem="http"} 5242880
+kong_memory_lua_shared_dict_total_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_cluster_events",kong_subsystem="http"} 5242880
+kong_memory_lua_shared_dict_total_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_core_db_cache",kong_subsystem="http"} 134217728
+kong_memory_lua_shared_dict_total_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_core_db_cache_miss",kong_subsystem="http"} 12582912
+kong_memory_lua_shared_dict_total_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_db_cache",kong_subsystem="http"} 134217728
+kong_memory_lua_shared_dict_total_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_db_cache_miss",kong_subsystem="http"} 12582912
+kong_memory_lua_shared_dict_total_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_healthchecks",kong_subsystem="http"} 5242880
+kong_memory_lua_shared_dict_total_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_locks",kong_subsystem="http"} 8388608
+kong_memory_lua_shared_dict_total_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_rate_limiting_counters",kong_subsystem="http"} 12582912
+kong_memory_lua_shared_dict_total_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="kong_secrets",kong_subsystem="http"} 5242880
+kong_memory_lua_shared_dict_total_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",shared_dict="prometheus_metrics",kong_subsystem="http"} 5242880
+# HELP kong_memory_workers_lua_vms_bytes Allocated bytes in worker Lua VM
+# TYPE kong_memory_workers_lua_vms_bytes gauge
+kong_memory_workers_lua_vms_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",pid="1540",kong_subsystem="http"} 79520050
+kong_memory_workers_lua_vms_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",pid="1541",kong_subsystem="http"} 86723069
+kong_memory_workers_lua_vms_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",pid="1542",kong_subsystem="http"} 85471339
+kong_memory_workers_lua_vms_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",pid="1543",kong_subsystem="http"} 82559787
+kong_memory_workers_lua_vms_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",pid="1544",kong_subsystem="http"} 82592013
+kong_memory_workers_lua_vms_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",pid="1545",kong_subsystem="http"} 74825762
+kong_memory_workers_lua_vms_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",pid="1546",kong_subsystem="http"} 82471987
+kong_memory_workers_lua_vms_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",pid="1547",kong_subsystem="http"} 74623399
+kong_memory_workers_lua_vms_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",pid="1548",kong_subsystem="http"} 75339579
+kong_memory_workers_lua_vms_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",pid="1549",kong_subsystem="http"} 74943752
+kong_memory_workers_lua_vms_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",pid="1550",kong_subsystem="http"} 74227540
+kong_memory_workers_lua_vms_bytes{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",pid="1551",kong_subsystem="http"} 74413280
+# HELP kong_nginx_connections_total Number of connections by subsystem
+# TYPE kong_nginx_connections_total gauge
+kong_nginx_connections_total{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",subsystem="http",state="accepted"} 471
+kong_nginx_connections_total{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",subsystem="http",state="active"} 13
+kong_nginx_connections_total{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",subsystem="http",state="handled"} 471
+kong_nginx_connections_total{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",subsystem="http",state="reading"} 0
+kong_nginx_connections_total{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",subsystem="http",state="total"} 1745
+kong_nginx_connections_total{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",subsystem="http",state="waiting"} 0
+kong_nginx_connections_total{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",subsystem="http",state="writing"} 13
+# HELP kong_nginx_metric_errors_total Number of nginx-lua-prometheus errors
+# TYPE kong_nginx_metric_errors_total counter
+kong_nginx_metric_errors_total 0
+# HELP kong_nginx_requests_total Number of requests total
+# TYPE kong_nginx_requests_total gauge
+kong_nginx_requests_total{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",subsystem="http"} 1745
+# HELP kong_nginx_timers Number of nginx timers
+# TYPE kong_nginx_timers gauge
+kong_nginx_timers{state="pending"} 1
+kong_nginx_timers{state="running"} 257
+# HELP kong_node_info Kong Node metadata information
+# TYPE kong_node_info gauge
+kong_node_info{node_id="2710257d-faa9-4a0a-9088-ae801b3cb686",version="3.9.4"} 1
+# HELP kong_request_latency_ms Total latency incurred during requests for each service/route in Kong
+# TYPE kong_request_latency_ms histogram
+kong_request_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="25"} 3
+kong_request_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="50"} 3
+kong_request_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="80"} 3
+kong_request_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="100"} 5
+kong_request_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="250"} 8
+kong_request_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="400"} 10
+kong_request_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="700"} 10
+kong_request_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="1000"} 10
+kong_request_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="2000"} 10
+kong_request_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="5000"} 10
+kong_request_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="10000"} 10
+kong_request_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="30000"} 10
+kong_request_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="60000"} 10
+kong_request_latency_ms_bucket{service="catalog-api",route="products",workspace="default",le="+Inf"} 10
+kong_request_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="25"} 68
+kong_request_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="50"} 69
+kong_request_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="80"} 69
+kong_request_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="100"} 69
+kong_request_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="250"} 69
+kong_request_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="400"} 69
+kong_request_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="700"} 69
+kong_request_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="1000"} 69
+kong_request_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="2000"} 69
+kong_request_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="5000"} 81
+kong_request_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="10000"} 81
+kong_request_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="30000"} 81
+kong_request_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="60000"} 81
+kong_request_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="+Inf"} 81
+kong_request_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="25"} 38
+kong_request_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="50"} 40
+kong_request_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="80"} 40
+kong_request_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="100"} 40
+kong_request_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="250"} 40
+kong_request_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="400"} 40
+kong_request_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="700"} 40
+kong_request_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="1000"} 40
+kong_request_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="2000"} 40
+kong_request_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="5000"} 40
+kong_request_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="10000"} 40
+kong_request_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="30000"} 40
+kong_request_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="60000"} 40
+kong_request_latency_ms_bucket{service="orders-api",route="orders",workspace="default",le="+Inf"} 40
+kong_request_latency_ms_count{service="catalog-api",route="products",workspace="default"} 10
+kong_request_latency_ms_count{service="metrics-demo",route="metrics-demo",workspace="default"} 81
+kong_request_latency_ms_count{service="orders-api",route="orders",workspace="default"} 40
+kong_request_latency_ms_sum{service="catalog-api",route="products",workspace="default"} 1212
+kong_request_latency_ms_sum{service="metrics-demo",route="metrics-demo",workspace="default"} 40749
+kong_request_latency_ms_sum{service="orders-api",route="orders",workspace="default"} 176
+# HELP kong_upstream_latency_ms Latency added by upstream response for each service/route in Kong
+# TYPE kong_upstream_latency_ms histogram
+kong_upstream_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="25"} 81
+kong_upstream_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="50"} 81
+kong_upstream_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="80"} 81
+kong_upstream_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="100"} 81
+kong_upstream_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="250"} 81
+kong_upstream_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="400"} 81
+kong_upstream_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="700"} 81
+kong_upstream_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="1000"} 81
+kong_upstream_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="2000"} 81
+kong_upstream_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="5000"} 81
+kong_upstream_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="10000"} 81
+kong_upstream_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="30000"} 81
+kong_upstream_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="60000"} 81
+kong_upstream_latency_ms_bucket{service="metrics-demo",route="metrics-demo",workspace="default",le="+Inf"} 81
+kong_upstream_latency_ms_count{service="metrics-demo",route="metrics-demo",workspace="default"} 81
+kong_upstream_latency_ms_sum{service="metrics-demo",route="metrics-demo",workspace="default"} 243
+# HELP kong_upstream_target_health Health status of targets of upstream. States = healthchecks_off|healthy|unhealthy|dns_error, value is 1 when state is populated.
+# TYPE kong_upstream_target_health gauge
+kong_upstream_target_health{upstream="e2e-up-mwtr6v62",target="127.0.0.1:8001",address="127.0.0.1:8001",state="dns_error",subsystem="http"} 0
+kong_upstream_target_health{upstream="e2e-up-mwtr6v62",target="127.0.0.1:8001",address="127.0.0.1:8001",state="healthchecks_off",subsystem="http"} 1
+kong_upstream_target_health{upstream="e2e-up-mwtr6v62",target="127.0.0.1:8001",address="127.0.0.1:8001",state="healthy",subsystem="http"} 0
+kong_upstream_target_health{upstream="e2e-up-mwtr6v62",target="127.0.0.1:8001",address="127.0.0.1:8001",state="unhealthy",subsystem="http"} 0
+kong_upstream_target_health{upstream="e2e-up-mwtr6v62",target="127.0.0.2:8001",address="127.0.0.2:8001",state="dns_error",subsystem="http"} 0
+kong_upstream_target_health{upstream="e2e-up-mwtr6v62",target="127.0.0.2:8001",address="127.0.0.2:8001",state="healthchecks_off",subsystem="http"} 0
+kong_upstream_target_health{upstream="e2e-up-mwtr6v62",target="127.0.0.2:8001",address="127.0.0.2:8001",state="healthy",subsystem="http"} 1
+kong_upstream_target_health{upstream="e2e-up-mwtr6v62",target="127.0.0.2:8001",address="127.0.0.2:8001",state="unhealthy",subsystem="http"} 0
+kong_upstream_target_health{upstream="orders-upstream",target="10.0.1.10:8080",address="10.0.1.10:8080",state="dns_error",subsystem="http"} 0
+kong_upstream_target_health{upstream="orders-upstream",target="10.0.1.10:8080",address="10.0.1.10:8080",state="healthchecks_off",subsystem="http"} 1
+kong_upstream_target_health{upstream="orders-upstream",target="10.0.1.10:8080",address="10.0.1.10:8080",state="healthy",subsystem="http"} 0
+kong_upstream_target_health{upstream="orders-upstream",target="10.0.1.10:8080",address="10.0.1.10:8080",state="unhealthy",subsystem="http"} 0
+kong_upstream_target_health{upstream="orders-upstream",target="10.0.1.11:8080",address="10.0.1.11:8080",state="dns_error",subsystem="http"} 0
+kong_upstream_target_health{upstream="orders-upstream",target="10.0.1.11:8080",address="10.0.1.11:8080",state="healthchecks_off",subsystem="http"} 1
+kong_upstream_target_health{upstream="orders-upstream",target="10.0.1.11:8080",address="10.0.1.11:8080",state="healthy",subsystem="http"} 0
+kong_upstream_target_health{upstream="orders-upstream",target="10.0.1.11:8080",address="10.0.1.11:8080",state="unhealthy",subsystem="http"} 0

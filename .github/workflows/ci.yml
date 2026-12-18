@@ -1,0 +1,241 @@
+# KyUI CI
+#
+# check:      typecheck, server tests against PostgreSQL, build.
+# image-arm64: native ARM64 Wolfi image, Trivy, startup and login smoke test;
+#             on main also push main-arm64 to GHCR with an SBOM.
+# image:      amd64 image + end-to-end tests (Playwright) against Kyorux with
+#             Admin API authentication on (no ARM64 Kyorux image yet for e2e
+#             on ARM); on main also push main-amd64.
+# manifest:   on main, joins both images into the multi-arch tags main and
+#             sha-<commit>, so one pull works on amd64 and arm64.
+# Published images are built on fresh GitHub-hosted machines.
+# Runners: GitHub-hosted unless the repository variable KYORUX_SELF_HOSTED is
+# "true" (the maintainers' ephemeral runners). Pull requests from forks never
+# reach self-hosted runners.
+# No keyless signing yet (it would publish to Rekor).
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  LOCAL_TAG: kyui:ci
+  # The gateway the e2e tests run against (private package: grant this
+  # repository read access in the package's "Manage Actions access").
+  KYORUX_IMAGE: ghcr.io/kyoruxhq/kyorux-gateway:main
+  PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.1-noble
+  TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+
+jobs:
+  check:
+    name: Typecheck, test, build
+    runs-on: ${{ vars.KYORUX_SELF_HOSTED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "kyorux-arm64"]') || 'ubuntu-24.04-arm' }}
+    # Node runs in a container: the self-hosted host is Amazon Linux 2023,
+    # where the official Node binary from setup-node lacks libatomic.
+    container: node:26-bookworm
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: kyui
+          POSTGRES_PASSWORD: kyui
+          POSTGRES_DB: kyui_test
+        options: >-
+          --health-cmd "pg_isready -U kyui" --health-interval 2s
+          --health-timeout 5s --health-retries 30
+    env:
+      KYUI_TEST_DATABASE_URL: postgres://kyui:kyui@postgres:5432/kyui_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+
+  image-arm64:
+    name: Image (Wolfi, arm64) + smoke
+    needs: check
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write   # push main-arm64 to GHCR on main
+    env:
+      TAG: kyui:ci-${{ github.run_id }}-${{ github.run_attempt }}
+      NET: kyui-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: |
+          docker build -q -t "$TAG" --build-arg VERSION="${GITHUB_REF_NAME}" --build-arg REVISION="${GITHUB_SHA}" . >/dev/null
+          docker image inspect -f '{{.Architecture}}' "$TAG"
+      - name: Trivy
+        run: |
+          docker run --rm --cpus 2 --memory 2g -v /var/run/docker.sock:/var/run/docker.sock -v kyui-ci-trivy-cache:/root/.cache \
+            "$TRIVY_IMAGE" image --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 "$TAG"
+      - name: Smoke test (starts, migrates, serves the app, logs in)
+        run: |
+          pw="smoke-$(openssl rand -hex 12)"
+          docker network create "$NET" >/dev/null
+          docker run -d --name "$NET-pg" --network "$NET" --cpus 1 --memory 512m \
+            -e POSTGRES_USER=kyui -e POSTGRES_PASSWORD=kyui -e POSTGRES_DB=kyui postgres:16-alpine >/dev/null
+          for i in $(seq 1 60); do docker exec "$NET-pg" pg_isready -U kyui -h 127.0.0.1 >/dev/null 2>&1 && break; sleep 1; done
+          docker run -d --name "$NET-app" --network "$NET" --cpus 1 --memory 512m \
+            -e KYUI_DATABASE_URL=postgres://kyui:kyui@"$NET-pg":5432/kyui -e KYUI_COOKIE_SECURE=false \
+            -e KYUI_MASTER_KEY="$(openssl rand -base64 32)" \
+            -e KYUI_BOOTSTRAP_ADMIN_EMAIL=admin@example.com -e KYUI_BOOTSTRAP_ADMIN_PASSWORD="$pw" "$TAG" >/dev/null
+          run() { docker run --rm --network "$NET" curlimages/curl:8.17.0 -s "$@"; }
+          for i in $(seq 1 60); do run -f "http://$NET-app:8080/healthz" >/dev/null 2>&1 && break; sleep 2; done
+          run -f "http://$NET-app:8080/healthz"; echo
+          run -f -o /dev/null "http://$NET-app:8080/" && echo "app served"
+          code=$(run -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
+            -d "{\"email\":\"admin@example.com\",\"password\":\"$pw\"}" "http://$NET-app:8080/api/auth/login")
+          echo "login: $code"; test "$code" = 200
+      - name: Logs on failure
+        if: failure()
+        run: docker logs --tail 100 "$NET-app" 2>&1 || true
+      - name: Push to GHCR (main)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          for tag in main-arm64 "sha-${GITHUB_SHA::7}-arm64"; do
+            docker tag "$TAG" "$IMAGE:$tag"
+            docker push -q "$IMAGE:$tag"
+          done
+          docker logout ghcr.io
+      - name: SBOM
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.TAG }}
+          format: spdx-json
+          output-file: sbom-arm64.spdx.json
+          upload-artifact: true
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f "$NET-app" "$NET-pg" >/dev/null 2>&1 || true
+          docker network rm "$NET" >/dev/null 2>&1 || true
+          docker image rm "$TAG" >/dev/null 2>&1 || true
+
+  image:
+    name: Image (Wolfi, amd64) + e2e
+    needs: check
+    # Browser workloads of same-repository PRs go to the self-hosted runners.
+    runs-on: ${{ vars.KYORUX_SELF_HOSTED == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted", "kyorux-x64"]') || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+      packages: write   # push to GHCR on main; read the Kyorux image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ${{ env.LOCAL_TAG }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            REVISION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max,ignore-error=true
+
+      - name: Trivy
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image \
+            --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 "$LOCAL_TAG"
+
+      - name: Login GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Start stack (PostgreSQL + Kyorux with Admin API auth + KyUI)
+        run: bash .github/scripts/start-e2e-stack.sh
+
+      - name: e2e (Playwright)
+        run: |
+          set -a; . ./.env; set +a
+          mkdir -p e2e-artifacts
+          docker run --rm --network kyui_default --network-alias kyui-openapi-echo \
+            -v "$PWD/e2e:/e2e" -v "$PWD/e2e-artifacts:/shots" -w /e2e \
+            -e KYUI_URL=http://kyui:8080 -e KYUI_E2E_SCREENSHOTS=/shots \
+            -e KYUI_E2E_ECHO_HOST=kyui-openapi-echo -e KYUI_E2E_PROXY_URL=http://kyorux:8000 \
+            -e KYUI_E2E_EMAIL="$KYUI_BOOTSTRAP_ADMIN_EMAIL" -e KYUI_E2E_PASSWORD="$KYUI_BOOTSTRAP_ADMIN_PASSWORD" \
+            "$PLAYWRIGHT_IMAGE" bash -c "npm ci --no-audit --no-fund && npx playwright test"
+
+      - name: Stack logs on failure
+        if: failure()
+        run: bash .github/scripts/start-e2e-stack.sh logs --no-color --tail 200 || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-artifacts
+          # The users flow displays one-time secrets in the browser.
+          path: |
+            e2e-artifacts
+            e2e/test-results
+            !e2e/test-results/users-*/**
+          if-no-files-found: ignore
+
+      - name: Push to GHCR (main)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        run: |
+          for tag in main-amd64 "sha-${GITHUB_SHA::7}-amd64"; do
+            docker tag "$LOCAL_TAG" "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
+
+      - name: SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.LOCAL_TAG }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: true
+
+  manifest:
+    name: Multi-arch tags (main)
+    needs: [image-arm64, image]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Login GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create and check main (or the release version) and sha-<commit>
+        run: |
+          sha="sha-${GITHUB_SHA::7}"
+          # A v* tag publishes its version (v1.0.0 -> 1.0.0) instead of main.
+          name=main
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then name="${GITHUB_REF_NAME#v}"; fi
+          # Sources by commit, so a newer run cannot mix its image into this one.
+          docker buildx imagetools create -t "$IMAGE:$name" -t "$IMAGE:$sha" \
+            "$IMAGE:$sha-amd64" "$IMAGE:$sha-arm64"
+          platforms=$(docker buildx imagetools inspect "$IMAGE:$sha" --format '{{range .Manifest.Manifests}}{{.Platform.Architecture}} {{end}}')
+          echo "platforms: $platforms"
+          [[ " $platforms " == *" amd64 "* && " $platforms " == *" arm64 "* ]]

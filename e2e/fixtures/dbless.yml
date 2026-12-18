@@ -1,0 +1,7 @@
+_format_version: "3.0"
+services:
+  - name: declarative-example
+    url: http://example.com
+    routes:
+      - name: declarative-route
+        paths: [/example]

@@ -1,0 +1,30 @@
+KyUI, the admin console for Kyorux API Gateway
+Copyright 2026 Kyorux
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License, version 3 only, as
+published by the Free Software Foundation. The full license text is in
+LICENSE.
+
+KyUI is not affiliated with, sponsored or endorsed by Kong Inc.
+"Kong" is a trademark of Kong Inc.
+
+The web application bundle (web/dist) includes the following third-party
+code, under these licenses:
+
+- React, React DOM and Scheduler (https://github.com/facebook/react),
+  MIT License, Copyright (c) Meta Platforms, Inc. and affiliates.
+- TanStack Query (https://github.com/TanStack/query), MIT License,
+  Copyright (c) 2021-present Tanner Linsley.
+- qrcode.react (https://github.com/zpao/qrcode.react), ISC License,
+  Copyright (c) 2015, Paul O'Shannessy. It embeds the QR Code generator
+  library (https://www.nayuki.io/page/qr-code-generator-library),
+  MIT License, Copyright (c) Project Nayuki.
+
+The server's runtime dependencies are installed from npm and keep their own
+license files in node_modules. Third-party components shipped in container
+images (the Node.js runtime, npm packages and Wolfi system packages) are
+listed in the SBOM attached to each published image.
+
+The Kyorux name and logos in web/public are trademarks of Kyorux and are not
+licensed under the AGPL; forks must not present themselves as Kyorux.

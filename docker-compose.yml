@@ -1,0 +1,53 @@
+# Local stack: PostgreSQL + Kyorux (Admin API auth on) + KyUI.
+# Copy .env.example to .env and fill in the secrets first.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: kyorux
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: ["./compose/initdb.sql:/docker-entrypoint-initdb.d/initdb.sql:ro", "pgdata:/var/lib/postgresql/data"]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "kyorux"], interval: 2s, retries: 30 }
+
+  kyorux-migrations:
+    image: ${KYORUX_IMAGE:-ghcr.io/kyoruxhq/kyorux-gateway:main}
+    command: kong migrations bootstrap
+    environment: &kyorux-env
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: postgres
+      KONG_PG_USER: kyorux
+      KONG_PG_PASSWORD: ${POSTGRES_PASSWORD}
+      KONG_PG_DATABASE: kyorux
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: on-failure
+
+  kyorux:
+    image: ${KYORUX_IMAGE:-ghcr.io/kyoruxhq/kyorux-gateway:main}
+    environment:
+      <<: *kyorux-env
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+      KONG_KYORUX_ADMIN_AUTH: "on"
+      KONG_KYORUX_ADMIN_AUDIT_LOG: /dev/stdout
+      # KyUI's own token (hash only).
+      KONG_KYORUX_ADMIN_AUTH_TOKENS: ${KYORUX_CONSOLE_TOKEN_LINE:?set KYORUX_CONSOLE_TOKEN_LINE in .env}
+    ports: ["${KYORUX_PROXY_PORT:-8000}:8000"]
+    depends_on: { kyorux-migrations: { condition: service_completed_successfully } }
+
+  kyui:
+    image: ${KYUI_IMAGE:-kyui:dev}
+    environment:
+      KYUI_DATABASE_URL: postgres://kyorux:${POSTGRES_PASSWORD}@postgres:5432/kyui
+      KYUI_COOKIE_SECURE: "false"   # local http only; keep "true" behind TLS
+      KYUI_BOOTSTRAP_ADMIN_EMAIL: ${KYUI_BOOTSTRAP_ADMIN_EMAIL:?set KYUI_BOOTSTRAP_ADMIN_EMAIL in .env}
+      KYUI_BOOTSTRAP_ADMIN_PASSWORD: ${KYUI_BOOTSTRAP_ADMIN_PASSWORD:?set KYUI_BOOTSTRAP_ADMIN_PASSWORD in .env}
+      KYUI_MASTER_KEY: ${KYUI_MASTER_KEY:?set KYUI_MASTER_KEY in .env (openssl rand -base64 32)}
+      # first connection, created only when KyUI has none (then managed in Connections)
+      KYUI_KYORUX_NAME: local
+      KYUI_KYORUX_ENV: play
+      KYUI_KYORUX_URL: http://kyorux:8001
+      KYUI_KYORUX_TOKEN: ${KYORUX_CONSOLE_TOKEN:?set KYORUX_CONSOLE_TOKEN in .env}
+    ports: ["${KYUI_PORT:-8080}:8080"]
+    depends_on: { postgres: { condition: service_healthy }, kyorux: { condition: service_started } }
+
+volumes:
+  pgdata:

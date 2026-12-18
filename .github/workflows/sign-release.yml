@@ -1,0 +1,44 @@
+name: Sign release image
+
+# Keyless signing from the PUBLIC repository, so the certificate identity users
+# verify is this repository. Run it once per release with the published digest.
+on:
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: Digest of the published release image (sha256:...)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  sign:
+    if: github.repository == 'kyoruxhq/kyorux-ui'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    env:
+      IMAGE: ghcr.io/kyoruxhq/kyorux-ui
+      DIGEST: ${{ inputs.digest }}
+    steps:
+      - name: Validate the digest
+        run: '[[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::digest must be sha256:<64 hex>"; exit 1; }'
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$GITHUB_TOKEN" | cosign login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          cosign sign --yes "$IMAGE@$DIGEST"
+
+      - name: Verify as a user would
+        run: |
+          cosign verify "$IMAGE@$DIGEST" \
+            --certificate-identity "https://github.com/kyoruxhq/kyorux-ui/.github/workflows/sign-release.yml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+          echo "Signed and verified \`$IMAGE@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"

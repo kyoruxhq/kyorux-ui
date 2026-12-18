@@ -1,0 +1,159 @@
+/*
+ * Kyorux design tokens (UI). Source of truth for the admin UI and docs.
+ * Brand palette: docs/brand/BRAND.md. Usage and contrast: docs/brand/DESIGN.md.
+ *
+ * Light theme by default; dark theme via prefers-color-scheme or
+ * <html data-theme="dark">. Force light with data-theme="light".
+ */
+
+:root {
+  /* ---- Brand palette (fixed, same in both themes) ---- */
+  --kyorux-teal-900: #034a53;
+  --kyorux-teal-800: #03525c;
+  --kyorux-teal-700: #00636b;
+  --kyorux-teal-600: #006a6f;
+  --kyorux-teal-500: #007574;
+  --kyorux-teal-400: #0f867f;
+  --kyorux-teal-300: #299785;
+  --kyorux-teal-200: #439f88;
+  --kyorux-mint:     #b4dccb; /* the eye */
+  --kyorux-amber:    #efa23a; /* breath, near */
+  --kyorux-orange:   #ea8432;
+  --kyorux-coral:    #e2603c;
+  --kyorux-red:      #d6404a; /* breath, far */
+  --kyorux-brand-orange: #e8792f; /* "API Gateway" */
+  --kyorux-ink:      #141c26; /* reference dark background */
+
+  /* ---- Typography ---- */
+  --font-display: "Archivo Black", "Arial Black", sans-serif; /* wordmark, big titles only */
+  --font-ui: "Fira Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --text-xs: 0.75rem;   /* 12px */
+  --text-sm: 0.875rem;  /* 14px, default in dense tables */
+  --text-md: 1rem;      /* 16px, body */
+  --text-lg: 1.25rem;   /* 20px */
+  --text-xl: 1.5rem;    /* 24px */
+  --text-2xl: 2rem;     /* 32px */
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+
+  /* ---- Spacing (4px grid), radius, shadows, motion ---- */
+  --space-1: 4px;  --space-2: 8px;  --space-3: 12px; --space-4: 16px;
+  --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px; --space-12: 48px;
+  --radius-sm: 4px; --radius-md: 6px; --radius-lg: 10px; --radius-full: 999px;
+  --shadow-sm: 0 1px 2px rgb(15 26 36 / 0.08);
+  --shadow-md: 0 4px 12px rgb(15 26 36 / 0.12);
+  --duration-fast: 120ms; --duration-base: 200ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* ---- Semantic colors: LIGHT (default) ---- */
+  --bg: #ffffff;
+  --bg-subtle: #f4f7f8;        /* page background behind cards, table stripes */
+  --surface: #ffffff;          /* cards, panels, menus */
+  --surface-raised: #ffffff;
+  --border: #d5dde2;           /* dividers (decorative) */
+  --border-strong: #8796a1;    /* inputs, controls: 3:1 vs bg */
+  --text: #0f1a24;
+  --text-muted: #4b5b68;
+  --text-subtle: #5c6b77;
+  --text-inverse: #ffffff;
+
+  --primary: #00636b;          /* buttons, active nav, links */
+  --primary-hover: #03525c;
+  --primary-active: #034a53;
+  --primary-subtle: #e2f1ef;   /* selected rows, active nav background (text stays --text) */
+  --on-primary: #ffffff;
+  --link: #00636b;
+  --focus-ring: #0f867f;
+
+  --accent: #e8792f;           /* highlights, badges, illustrations; not body text */
+  --accent-text: #b3541b;      /* accent as text */
+  --on-accent: #141c26;
+
+  --success: #0b6b4f;  --success-subtle: #e3f4ee;
+  --warning: #8a5a00;  --warning-subtle: #fdf1dc;
+  --danger:  #b3262f;  --danger-subtle:  #fbe5e6;
+  --info:    #1f5f99;  --info-subtle:    #e3eef8;
+
+  /* HTTP status families (the kaiju breathes status codes) */
+  --http-1xx: var(--info);
+  --http-2xx: var(--success);
+  --http-3xx: var(--primary);
+  --http-4xx: var(--warning);
+  --http-5xx: var(--danger);
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #141c26;
+    --bg-subtle: #10171f;
+    --surface: #1b2531;
+    --surface-raised: #223040;
+    --border: #2c3a48;
+    --border-strong: #6b7c88;
+    --text: #e6edf0;
+    --text-muted: #a3b1bb;
+    --text-subtle: #7d8c97;
+    --text-inverse: #141c26;
+
+    --primary: #439f88;
+    --primary-hover: #5fb8a0;
+    --primary-active: #299785;
+    --primary-subtle: #1c4040;
+    --on-primary: #141c26;
+    --link: #5fb8a0;
+    --focus-ring: #5fb8a0;
+
+    --accent: #e8792f;
+    --accent-text: #f0a05a;
+    --on-accent: #141c26;
+
+    --success: #4cc39b;  --success-subtle: #143229;
+    --warning: #efa23a;  --warning-subtle: #3a2c14;
+    --danger:  #f07178;  --danger-subtle:  #3b1d22;
+    --info:    #6cb2ea;  --info-subtle:    #16283b;
+
+    --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-md: 0 4px 12px rgb(0 0 0 / 0.5);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #141c26;
+  --bg-subtle: #10171f;
+  --surface: #1b2531;
+  --surface-raised: #223040;
+  --border: #2c3a48;
+  --border-strong: #6b7c88;
+  --text: #e6edf0;
+  --text-muted: #a3b1bb;
+  --text-subtle: #7d8c97;
+  --text-inverse: #141c26;
+
+  --primary: #439f88;
+  --primary-hover: #5fb8a0;
+  --primary-active: #299785;
+  --primary-subtle: #1c4040;
+  --on-primary: #141c26;
+  --link: #5fb8a0;
+  --focus-ring: #5fb8a0;
+
+  --accent: #e8792f;
+  --accent-text: #f0a05a;
+  --on-accent: #141c26;
+
+  --success: #4cc39b;  --success-subtle: #143229;
+  --warning: #efa23a;  --warning-subtle: #3a2c14;
+  --danger:  #f07178;  --danger-subtle:  #3b1d22;
+  --info:    #6cb2ea;  --info-subtle:    #16283b;
+
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-md: 0 4px 12px rgb(0 0 0 / 0.5);
+  color-scheme: dark;
+}

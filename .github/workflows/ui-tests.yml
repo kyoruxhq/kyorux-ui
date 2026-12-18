@@ -1,0 +1,95 @@
+name: UI tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      browser:
+        description: Browser to test
+        type: choice
+        options: [all, chromium, firefox, webkit]
+        default: all
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: ui-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ui:
+    if: github.event_name == 'workflow_dispatch' || (github.event.label.name == 'ui-tests' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ vars.KYORUX_SELF_HOSTED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "kyorux-x64"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: ${{ fromJSON(inputs.browser == 'chromium' && '["chromium"]' || inputs.browser == 'firefox' && '["firefox"]' || inputs.browser == 'webkit' && '["webkit"]' || '["chromium","firefox","webkit"]') }}
+    env:
+      COMPOSE_PROJECT_NAME: kyui-ui-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.browser }}
+      KYORUX_IMAGE: ghcr.io/kyoruxhq/kyorux-gateway:main
+      LOCAL_TAG: kyui:ui-${{ github.run_id }}-${{ github.run_attempt }}
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.1-noble
+      KYUI_UI_MATRIX: "1"
+      KYUI_UI_BROWSER: ${{ matrix.browser }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build KyUI
+        run: docker build --tag "$LOCAL_TAG" --build-arg "VERSION=$GITHUB_REF_NAME" --build-arg "REVISION=$(git rev-parse HEAD)" .
+
+      - name: Start stack
+        run: bash .github/scripts/start-e2e-stack.sh
+
+      - name: Playwright
+        run: |
+          set -a; . ./.env; set +a
+          mkdir -p ui-artifacts
+          docker run --rm --ipc=host --network "${COMPOSE_PROJECT_NAME}_default" --network-alias kyui-openapi-echo \
+            -v "$PWD/e2e:/e2e" -v "$PWD/ui-artifacts:/artifacts" -w /e2e \
+            -e CI=true -e KYUI_UI_MATRIX -e KYUI_UI_BROWSER \
+            -e KYUI_URL=http://127.0.0.1:8080 \
+            -e KYUI_E2E_ECHO_HOST=kyui-openapi-echo -e KYUI_E2E_PROXY_URL=http://kyorux:8000 \
+            -e KYUI_E2E_EMAIL="$KYUI_BOOTSTRAP_ADMIN_EMAIL" -e KYUI_E2E_PASSWORD="$KYUI_BOOTSTRAP_ADMIN_PASSWORD" \
+            -e KYUI_E2E_RW_TOKEN="$KYORUX_CONSOLE_TOKEN" -e KYUI_E2E_RO_TOKEN="$KYORUX_READER_TOKEN" \
+            -e KYUI_E2E_DATABASE_URL="postgres://kyorux:$POSTGRES_PASSWORD@postgres:5432/kyui" \
+            "$PLAYWRIGHT_IMAGE" bash -c '
+              npm ci --no-audit --no-fund || exit
+              node fixtures/loopback.mjs &
+              curl -fsS --retry 5 --retry-connrefused "$KYUI_URL/healthz" >/dev/null || exit
+              npx playwright test --grep-invert @sensitive
+              report_status=$?
+              npx playwright test --grep @sensitive --reporter=list --output=/tmp/kyui-sensitive-results
+              sensitive_status=$?
+              test "$report_status" = 0 && test "$sensitive_status" = 0
+            '
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ui-tests-${{ matrix.browser }}
+          path: |
+            ui-artifacts
+            !ui-artifacts/**/users-*/**
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Stop stack
+        if: always()
+        run: |
+          if [ -f .env ]; then
+            trap 'rm .env' EXIT
+            bash .github/scripts/start-e2e-stack.sh down --volumes
+          fi

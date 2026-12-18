@@ -1,0 +1,1 @@
+CREATE DATABASE kyui OWNER kyorux;

@@ -1,0 +1,61 @@
+{
+    "fields": [
+        {
+            "id": {
+                "type": "string",
+                "uuid": true,
+                "auto": true,
+                "description": "A string representing a UUID (universally unique identifier)."
+            }
+        },
+        {
+            "created_at": {
+                "type": "integer",
+                "auto": true,
+                "description": "An integer representing an automatic Unix timestamp in seconds.",
+                "timestamp": true
+            }
+        },
+        {
+            "updated_at": {
+                "type": "integer",
+                "auto": true,
+                "description": "An integer representing an automatic Unix timestamp in seconds.",
+                "timestamp": true
+            }
+        },
+        {
+            "username": {
+                "type": "string",
+                "unique": true,
+                "description": "The unique username of the Consumer. You must send at least one of username or custom_id with the request."
+            }
+        },
+        {
+            "custom_id": {
+                "type": "string",
+                "unique": true,
+                "description": "Stores the existing unique ID of the consumer. You must send at least one of username or custom_id with the request."
+            }
+        },
+        {
+            "tags": {
+                "type": "set",
+                "elements": {
+                    "type": "string",
+                    "description": "A string representing a tag.",
+                    "required": true
+                },
+                "description": "A set of strings representing tags."
+            }
+        }
+    ],
+    "entity_checks": [
+        {
+            "at_least_one_of": [
+                "custom_id",
+                "username"
+            ]
+        }
+    ]
+}

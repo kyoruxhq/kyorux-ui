@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerabilities
+    url: https://github.com/kyoruxhq/kyorux-ui/blob/main/SECURITY.md#reporting-a-vulnerability
+    about: Follow the security policy to report vulnerabilities privately, including by email at security@kyorux.com.
+  - name: Documentation
+    url: https://kyorux.com/docs/kyui/
+    about: Installation and configuration of KyUI.

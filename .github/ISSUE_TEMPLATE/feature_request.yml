@@ -1,0 +1,16 @@
+name: Feature request
+description: Describe a problem KyUI could help solve.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe your workflow, what gets in the way, and any workaround you use.
+    validations:
+      required: true
+  - type: textarea
+    id: proposed-solution
+    attributes:
+      label: Proposed solution
+      description: If you have an approach in mind, describe how it would fit your workflow.

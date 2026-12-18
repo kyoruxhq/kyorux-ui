@@ -1,0 +1,370 @@
+{
+    "fields": [
+        {
+            "id": {
+                "type": "string",
+                "uuid": true,
+                "auto": true,
+                "description": "A string representing a UUID (universally unique identifier)."
+            }
+        },
+        {
+            "created_at": {
+                "type": "integer",
+                "auto": true,
+                "description": "An integer representing an automatic Unix timestamp in seconds.",
+                "timestamp": true
+            }
+        },
+        {
+            "updated_at": {
+                "type": "integer",
+                "auto": true,
+                "description": "An integer representing an automatic Unix timestamp in seconds.",
+                "timestamp": true
+            }
+        },
+        {
+            "name": {
+                "type": "string",
+                "unique": true,
+                "description": "A unique string representing a UTF-8 encoded name."
+            }
+        },
+        {
+            "protocols": {
+                "type": "set",
+                "elements": {
+                    "type": "string",
+                    "one_of": [
+                        "grpc",
+                        "grpcs",
+                        "http",
+                        "https",
+                        "tcp",
+                        "tls",
+                        "tls_passthrough",
+                        "udp"
+                    ],
+                    "description": "A string representing a protocol, such as HTTP or HTTPS."
+                },
+                "default": [
+                    "http",
+                    "https"
+                ],
+                "description": "An array of the protocols this Route should allow.",
+                "mutually_exclusive_subsets": [
+                    [
+                        "http",
+                        "https"
+                    ],
+                    [
+                        "tcp",
+                        "tls",
+                        "udp"
+                    ],
+                    [
+                        "tls_passthrough"
+                    ],
+                    [
+                        "grpc",
+                        "grpcs"
+                    ]
+                ],
+                "required": true,
+                "len_min": 1
+            }
+        },
+        {
+            "https_redirect_status_code": {
+                "type": "integer",
+                "one_of": [
+                    426,
+                    301,
+                    302,
+                    307,
+                    308
+                ],
+                "description": "The status code Kong responds with when all properties of a Route match except the protocol",
+                "default": 426,
+                "required": true
+            }
+        },
+        {
+            "strip_path": {
+                "type": "boolean",
+                "required": true,
+                "description": "When matching a Route via one of the paths, strip the matching prefix from the upstream request URL.",
+                "default": true
+            }
+        },
+        {
+            "preserve_host": {
+                "type": "boolean",
+                "required": true,
+                "description": "When matching a Route via one of the hosts domain names, use the request Host header in the upstream request headers.",
+                "default": false
+            }
+        },
+        {
+            "request_buffering": {
+                "type": "boolean",
+                "required": true,
+                "description": "Whether to enable request body buffering or not. With HTTP 1.1.",
+                "default": true
+            }
+        },
+        {
+            "response_buffering": {
+                "type": "boolean",
+                "required": true,
+                "description": "Whether to enable response body buffering or not.",
+                "default": true
+            }
+        },
+        {
+            "tags": {
+                "type": "set",
+                "elements": {
+                    "type": "string",
+                    "description": "A string representing a tag.",
+                    "required": true
+                },
+                "description": "A set of strings representing tags."
+            }
+        },
+        {
+            "service": {
+                "type": "foreign",
+                "reference": "services",
+                "description": "The Service this Route is associated to. This is where the Route proxies traffic to."
+            }
+        },
+        {
+            "snis": {
+                "type": "set",
+                "description": "A list of SNIs that match this Route.",
+                "elements": {
+                    "type": "string",
+                    "description": "A string representing a wildcard host name, such as *.example.com."
+                }
+            }
+        },
+        {
+            "sources": {
+                "type": "set",
+                "elements": {
+                    "type": "record",
+                    "fields": [
+                        {
+                            "ip": {
+                                "type": "string",
+                                "description": "A string representing an IP address or CIDR block, such as 192.168.1.1 or 192.168.0.0/16."
+                            }
+                        },
+                        {
+                            "port": {
+                                "type": "integer",
+                                "description": "An integer representing a port number between 0 and 65535, inclusive.",
+                                "between": [
+                                    0,
+                                    65535
+                                ]
+                            }
+                        }
+                    ],
+                    "entity_checks": [
+                        {
+                            "at_least_one_of": [
+                                "ip",
+                                "port"
+                            ]
+                        }
+                    ]
+                },
+                "description": "A set of sources, each of which is a record with at least one of 'ip' or 'port'."
+            }
+        },
+        {
+            "destinations": {
+                "type": "set",
+                "elements": {
+                    "type": "record",
+                    "fields": [
+                        {
+                            "ip": {
+                                "type": "string",
+                                "description": "A string representing an IP address or CIDR block, such as 192.168.1.1 or 192.168.0.0/16."
+                            }
+                        },
+                        {
+                            "port": {
+                                "type": "integer",
+                                "description": "An integer representing a port number between 0 and 65535, inclusive.",
+                                "between": [
+                                    0,
+                                    65535
+                                ]
+                            }
+                        }
+                    ],
+                    "entity_checks": [
+                        {
+                            "at_least_one_of": [
+                                "ip",
+                                "port"
+                            ]
+                        }
+                    ]
+                },
+                "description": "A set of destinations, each of which is a record with at least one of 'ip' or 'port'."
+            }
+        },
+        {
+            "methods": {
+                "type": "set",
+                "elements": {
+                    "type": "string",
+                    "description": "A string representing an HTTP method, such as GET, POST, PUT, or DELETE. The string must contain only uppercase letters.",
+                    "match": "^%u+$"
+                },
+                "description": "A set of strings representing HTTP methods. Each method must be a valid HTTP method."
+            }
+        },
+        {
+            "hosts": {
+                "type": "array",
+                "elements": {
+                    "type": "string",
+                    "match_all": [
+                        {
+                            "err": "invalid wildcard: must have at most one wildcard",
+                            "pattern": "^[^*]*%*?[^*]*$"
+                        }
+                    ],
+                    "match_any": {
+                        "patterns": [
+                            "^%*%.",
+                            "%.%*$",
+                            "^[^*]*$"
+                        ],
+                        "err": "invalid wildcard: must be placed at leftmost or rightmost label"
+                    }
+                },
+                "description": "An array of strings representing hosts. A valid host is a string containing one or more labels separated by periods, with at most one wildcard label ('*')"
+            }
+        },
+        {
+            "paths": {
+                "type": "array",
+                "elements": {
+                    "type": "string",
+                    "match_none": [
+                        {
+                            "err": "must not have empty segments",
+                            "pattern": "//"
+                        }
+                    ],
+                    "description": "A string representing a router path. It must start with a forward slash ('/') for a fixed path, or the sequence '~/' for a regex path. It must not have empty segments.",
+                    "match_any": {
+                        "patterns": [
+                            "^/",
+                            "^~/"
+                        ],
+                        "err": "should start with: / (fixed path) or ~/ (regex path)"
+                    }
+                },
+                "description": "An array of strings representing router paths."
+            }
+        },
+        {
+            "headers": {
+                "keys": {
+                    "type": "string",
+                    "description": "A string representing an HTTP header name.",
+                    "match_none": [
+                        {
+                            "err": "cannot contain 'host' header, which must be specified in the 'hosts' attribute",
+                            "pattern": "^[Hh][Oo][Ss][Tt]$"
+                        }
+                    ]
+                },
+                "type": "map",
+                "description": "A map of header names to arrays of header values.",
+                "values": {
+                    "type": "array",
+                    "elements": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        {
+            "regex_priority": {
+                "type": "integer",
+                "description": "A number used to choose which route resolves a given request when several routes match it using regexes simultaneously.",
+                "default": 0
+            }
+        },
+        {
+            "path_handling": {
+                "type": "string",
+                "one_of": [
+                    "v0",
+                    "v1"
+                ],
+                "description": "Controls how the Service path, Route path and requested path are combined when sending a request to the upstream.",
+                "default": "v0"
+            }
+        }
+    ],
+    "entity_checks": [
+        {
+            "conditional": {
+                "then_match": {
+                    "len_eq": 0
+                },
+                "then_field": "snis",
+                "if_match": {
+                    "elements": {
+                        "type": "string",
+                        "not_one_of": [
+                            "grpcs",
+                            "https",
+                            "tls",
+                            "tls_passthrough"
+                        ]
+                    }
+                },
+                "then_err": "'snis' can only be set when 'protocols' is 'grpcs', 'https', 'tls' or 'tls_passthrough'",
+                "if_field": "protocols"
+            }
+        },
+        {
+            "custom_entity_check": {
+                "field_sources": [
+                    "path_handling"
+                ]
+            }
+        },
+        {
+            "custom_entity_check": {
+                "field_sources": [
+                    "id",
+                    "protocols",
+                    "snis",
+                    "sources",
+                    "destinations",
+                    "methods",
+                    "hosts",
+                    "paths",
+                    "headers",
+                    "expression",
+                    "regex_priority",
+                    "priority"
+                ],
+                "run_with_missing_fields": true
+            }
+        }
+    ]
+}
