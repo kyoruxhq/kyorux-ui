@@ -27,7 +27,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
@@ -35,7 +35,7 @@ env:
   # The gateway the e2e tests run against (private package: grant this
   # repository read access in the package's "Manage Actions access").
   KYORUX_IMAGE: ghcr.io/kyoruxhq/kyorux-gateway:main
-  PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.1-noble
+  PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
   TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 
 jobs:
@@ -44,10 +44,10 @@ jobs:
     runs-on: ${{ vars.KYORUX_SELF_HOSTED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "kyorux-arm64"]') || 'ubuntu-24.04-arm' }}
     # Node runs in a container: the self-hosted host is Amazon Linux 2023,
     # where the official Node binary from setup-node lacks libatomic.
-    container: node:26-bookworm
+    container: node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
         env:
           POSTGRES_USER: kyui
           POSTGRES_PASSWORD: kyui
@@ -59,6 +59,7 @@ jobs:
       KYUI_TEST_DATABASE_URL: postgres://kyui:kyui@postgres:5432/kyui_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: bash .github/scripts/test-release-version.sh
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: npm test
@@ -72,6 +73,8 @@ jobs:
     permissions:
       contents: read
       packages: write   # push main-arm64 to GHCR on main
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     env:
       TAG: kyui:ci-${{ github.run_id }}-${{ github.run_attempt }}
       NET: kyui-ci-${{ github.run_id }}-${{ github.run_attempt }}
@@ -90,13 +93,13 @@ jobs:
           pw="smoke-$(openssl rand -hex 12)"
           docker network create "$NET" >/dev/null
           docker run -d --name "$NET-pg" --network "$NET" --cpus 1 --memory 512m \
-            -e POSTGRES_USER=kyui -e POSTGRES_PASSWORD=kyui -e POSTGRES_DB=kyui postgres:16-alpine >/dev/null
+            -e POSTGRES_USER=kyui -e POSTGRES_PASSWORD=kyui -e POSTGRES_DB=kyui postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93 >/dev/null
           for i in $(seq 1 60); do docker exec "$NET-pg" pg_isready -U kyui -h 127.0.0.1 >/dev/null 2>&1 && break; sleep 1; done
           docker run -d --name "$NET-app" --network "$NET" --cpus 1 --memory 512m \
             -e KYUI_DATABASE_URL=postgres://kyui:kyui@"$NET-pg":5432/kyui -e KYUI_COOKIE_SECURE=false \
             -e KYUI_MASTER_KEY="$(openssl rand -base64 32)" \
             -e KYUI_BOOTSTRAP_ADMIN_EMAIL=admin@example.com -e KYUI_BOOTSTRAP_ADMIN_PASSWORD="$pw" "$TAG" >/dev/null
-          run() { docker run --rm --network "$NET" curlimages/curl:8.17.0 -s "$@"; }
+          run() { docker run --rm --network "$NET" curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40 -s "$@"; }
           for i in $(seq 1 60); do run -f "http://$NET-app:8080/healthz" >/dev/null 2>&1 && break; sleep 2; done
           run -f "http://$NET-app:8080/healthz"; echo
           run -f -o /dev/null "http://$NET-app:8080/" && echo "app served"
@@ -107,13 +110,18 @@ jobs:
         if: failure()
         run: docker logs --tail 100 "$NET-app" 2>&1 || true
       - name: Push to GHCR (main)
+        id: push
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           for tag in main-arm64 "sha-${GITHUB_SHA::7}-arm64"; do
             docker tag "$TAG" "$IMAGE:$tag"
-            docker push -q "$IMAGE:$tag"
+            output=$(docker push "$IMAGE:$tag")
+            printf '%s\n' "$output"
+            digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}) .*/\1/p' <<< "$output")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           done
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
           docker logout ghcr.io
       - name: SBOM
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
@@ -138,6 +146,8 @@ jobs:
     permissions:
       contents: read
       packages: write   # push to GHCR on main; read the Kyorux image
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -196,12 +206,17 @@ jobs:
           if-no-files-found: ignore
 
       - name: Push to GHCR (main)
+        id: push
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         run: |
           for tag in main-amd64 "sha-${GITHUB_SHA::7}-amd64"; do
             docker tag "$LOCAL_TAG" "$IMAGE:$tag"
-            docker push "$IMAGE:$tag"
+            output=$(docker push "$IMAGE:$tag")
+            printf '%s\n' "$output"
+            digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}) .*/\1/p' <<< "$output")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           done
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -220,6 +235,9 @@ jobs:
       contents: read
       packages: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Login GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -228,14 +246,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Create and check main (or the release version) and sha-<commit>
+        env:
+          AMD64_DIGEST: ${{ needs.image.outputs.digest }}
+          ARM64_DIGEST: ${{ needs.image-arm64.outputs.digest }}
         run: |
           sha="sha-${GITHUB_SHA::7}"
-          # A v* tag publishes its version (v1.0.0 -> 1.0.0) instead of main.
-          name=main
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then name="${GITHUB_REF_NAME#v}"; fi
-          # Sources by commit, so a newer run cannot mix its image into this one.
-          docker buildx imagetools create -t "$IMAGE:$name" -t "$IMAGE:$sha" \
-            "$IMAGE:$sha-amd64" "$IMAGE:$sha-arm64"
-          platforms=$(docker buildx imagetools inspect "$IMAGE:$sha" --format '{{range .Manifest.Manifests}}{{.Platform.Architecture}} {{end}}')
+          [[ "$AMD64_DIGEST" =~ ^sha256:[0-9a-f]{64}$ && "$ARM64_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/kyui-manifest.json" -t "$IMAGE:$sha" \
+            "$IMAGE@$AMD64_DIGEST" "$IMAGE@$ARM64_DIGEST"
+          digest=$(jq -er '."containerimage.descriptor".digest' "$RUNNER_TEMP/kyui-manifest.json")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          platforms=$(docker buildx imagetools inspect "$IMAGE@$digest" --format '{{range .Manifest.Manifests}}{{.Platform.Architecture}} {{end}}')
           echo "platforms: $platforms"
           [[ " $platforms " == *" amd64 "* && " $platforms " == *" arm64 "* ]]
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            bash .github/scripts/release-version.sh publish "$IMAGE" "${GITHUB_REF_NAME#v}" "$digest"
+          else
+            docker buildx imagetools create -t "$IMAGE:main" "$IMAGE@$digest"
+          fi

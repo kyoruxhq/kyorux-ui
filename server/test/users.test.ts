@@ -99,7 +99,7 @@ beforeAll(async () => {
   expect(results.filter((applied) => applied.length === 0)).toHaveLength(1);
 });
 beforeEach(async () => {
-  await db.query("TRUNCATE users, audit CASCADE");
+  await db.query("TRUNCATE users, audit, password_failures CASCADE");
   await bootstrapAdmin(db, ADMIN);
   app = await replica();
   vi.spyOn(Date, "now").mockReturnValue(NOW);
@@ -298,7 +298,7 @@ describe("TOTP enrollment and login", () => {
     expect((await confirm(b, MEMBER.password, "wrong")).statusCode).toBe(400);
     expect((await confirm(a, MEMBER.password, codeAt(secret))).statusCode).toBe(403);
     expect((await send(auth, "GET", "/api/me", undefined, b)).json().mfaEnabled).toBe(false);
-    await db.query("UPDATE users SET locked_until = now() - interval '1 second' WHERE id = $1", [id]);
+    await db.query("UPDATE users SET confirmation_locked_until = now() - interval '1 second' WHERE id = $1", [id]);
     expect((await confirm(b, MEMBER.password, codeAt(secret))).statusCode).toBe(200);
   });
 
@@ -310,10 +310,24 @@ describe("TOTP enrollment and login", () => {
     session(await credentials(ADMIN, b));
     await Promise.all([credentials(wrong, a), credentials(wrong, b)]);
     expect((await credentials(ADMIN, a)).statusCode).toBe(401);
-    expect((await db.query("SELECT failed_logins FROM users")).rows[0].failed_logins).toBe(2);
-    await db.query("UPDATE users SET locked_until = now() - interval '1 second'");
+    expect((await db.query("SELECT failures FROM password_failures WHERE client <> ''")).rows[0].failures).toBe(2);
+    await db.query("UPDATE password_failures SET locked_until = now() - interval '1 second'");
     session(await credentials(ADMIN, b));
-    expect((await db.query("SELECT failed_logins FROM users")).rows[0].failed_logins).toBe(0);
+    expect((await db.query("SELECT 1 FROM password_failures")).rowCount).toBe(0);
+  });
+
+  it("allows an active session to confirm its password during a sign-in address lock", async () => {
+    const settings = { ...config, accountFailureLimit: 2 };
+    const first = await replica(settings);
+    const second = await replica(settings);
+    const auth = session(await credentials(ADMIN, first));
+    const wrong = { ...ADMIN, password: "wrong" };
+    expect((await credentials(wrong, first)).statusCode).toBe(401);
+    expect((await credentials(wrong, second)).statusCode).toBe(401);
+    expect((await credentials(ADMIN, second)).statusCode).toBe(401);
+    expect((await send(auth, "POST", "/api/me/password", { currentPassword: ADMIN.password, newPassword: RESET }, second)).statusCode).toBe(204);
+    expect((await db.query("SELECT 1 FROM password_failures")).rowCount).toBe(0);
+    session(await credentials({ ...ADMIN, password: RESET }, first));
   });
 
   it("locks all outstanding MFA challenges across replicas until the account lock expires", async () => {

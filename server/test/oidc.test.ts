@@ -130,7 +130,7 @@ beforeEach(async () => {
   secrets.length = 0;
   vi.stubEnv("KYUI_LOG_LEVEL", "info");
   vi.stubGlobal("fetch", providerFetch);
-  await db.query("TRUNCATE users, audit, oidc_login_attempts, connections CASCADE");
+  await db.query("TRUNCATE users, audit, oidc_login_attempts, connections, password_failures CASCADE");
   await bootstrapAdmin(db, admin);
   await db.query("INSERT INTO users (id, email, role, password_hash) VALUES ($1, $2, 'viewer', $3)",
     [linked.id, linked.email, await hashPassword("test-member-password")]);
@@ -155,12 +155,19 @@ describe("enterprise OIDC sign-in", () => {
     expect((await local.inject("/api/auth/oidc/start")).statusCode).toBe(404);
   });
 
-  it("checks account lockout before starting a federated session", async () => {
-    const app = await replica();
-    const attempt = await start(app);
-    await otherDb.query("UPDATE users SET locked_until = now() + interval '1 minute' WHERE id = $1", [linked.id]);
-    denied(await complete(app, attempt));
-    expect((await db.query("SELECT 1 FROM sessions")).rowCount).toBe(0);
+  it("allows federated sign-in while local password attempts are locked", async () => {
+    const settings = { ...config, accountFailureLimit: 2 };
+    const first = await replica(db, settings);
+    const second = await replica(otherDb, settings);
+    const login = (app: FastifyInstance, password: string) => app.inject({ method: "POST", url: "/api/auth/login",
+      remoteAddress: "192.0.2.1", payload: { email: linked.email, password } });
+    expect((await login(first, "wrong")).statusCode).toBe(401);
+    expect((await login(second, "wrong")).statusCode).toBe(401);
+    expect((await login(first, "test-member-password")).statusCode).toBe(401);
+    const response = await complete(second, await start(first));
+    expect(response.headers.location).toBe("/");
+    expect(response.cookies.some(cookie => cookie.name === SESSION_COOKIE)).toBe(true);
+    expect((await login(second, "test-member-password")).statusCode).toBe(401);
   });
 
   it("connects two replicas, preserves the local role and correlates a redacted audit", async () => {
@@ -291,6 +298,9 @@ describe("enterprise OIDC sign-in", () => {
       [linked.id, encryptSecret(config.masterKey, secret, totpAad(linked.id))]);
     const local = await first.inject({ method: "POST", url: "/api/auth/login",
       payload: { email: linked.email, password: "test-member-password" } });
+    expect((await second.inject({ method: "POST", url: "/api/auth/login",
+      payload: { email: linked.email, password: "wrong" } })).statusCode).toBe(401);
+    expect((await db.query("SELECT failed_logins FROM users WHERE id = $1", [linked.id])).rows[0].failed_logins).toBe(0);
     const response = await complete(second, await start(first));
     expect(response.headers.location).toBe("/?sso=mfa");
     const challenge = response.cookies.find((cookie) => cookie.name === mfaCookie)!;

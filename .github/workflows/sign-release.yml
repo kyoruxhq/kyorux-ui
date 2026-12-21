@@ -5,6 +5,10 @@ name: Sign release image
 on:
   workflow_dispatch:
     inputs:
+      version:
+        description: Published version tag (for example 1.0.0)
+        required: true
+        type: string
       digest:
         description: Digest of the published release image (sha256:...)
         required: true
@@ -14,7 +18,7 @@ permissions: {}
 
 jobs:
   sign:
-    if: github.repository == 'kyoruxhq/kyorux-ui'
+    if: github.repository == 'kyoruxhq/kyorux-ui' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -23,9 +27,22 @@ jobs:
     env:
       IMAGE: ghcr.io/kyoruxhq/kyorux-ui
       DIGEST: ${{ inputs.digest }}
+      VERSION: ${{ inputs.version }}
     steps:
-      - name: Validate the digest
-        run: '[[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::digest must be sha256:<64 hex>"; exit 1; }'
+      - name: Validate release coordinates
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
@@ -34,6 +51,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s\n' "$GITHUB_TOKEN" | cosign login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          bash .github/scripts/release-version.sh verify "$IMAGE" "$VERSION" "$DIGEST"
           cosign sign --yes "$IMAGE@$DIGEST"
 
       - name: Verify as a user would

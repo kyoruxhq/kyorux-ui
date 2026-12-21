@@ -77,6 +77,14 @@ beforeAll(async () => {
     const { name } = req.params as { name: string };
     if (name === "secret-plugin") return SECRET_PLUGIN_SCHEMA;
     if (name === "session") return SESSION_SCHEMA;
+    if (name === "request-transformer" || name === "response-transformer") {
+      return { fields: [{ config: { type: "record", fields: [{ add: { type: "record", fields: [
+        { body: { type: "array", default: ["hidden-default"] } },
+        { json: { type: "array", default: ["hidden-default"] } },
+        { uri: { type: "string", default: "hidden-default" } },
+        { querystring: { type: "array", default: ["hidden-default"] } },
+      ] } }] } }] };
+    }
     if (name === "legacy" || name === "pre-function") return { fields: [{ config: { type: "record", fields: [
       { pin: { type: "string", referenceable: true, default: "hidden-pin" } },
       { accessToken: { type: "string", default: "hidden-default" } },
@@ -282,6 +290,46 @@ describe("entities: reading", () => {
     expect(saved.statusCode).toBe(201);
     expect(saved.json().config.accessToken).toBe("legacy");
     expect((await get(editor, "/entities/plugins/p1")).json().config.api_key).toBe(REDACTED);
+  });
+
+  it("masks healthcheck headers and transformer values on rw connections and preserves edits", async () => {
+    const viewer = await as("viewer");
+    const editor = await as("editor");
+    const admin = await as("admin");
+    const cases = [
+      { entity: "upstreams", row: { name: "upstream", healthchecks: { active: { headers: { Authorization: ["hidden-header"] }, timeout: 2 } } },
+        masked: { healthchecks: { active: { headers: REDACTED, timeout: 2 } } } },
+      { entity: "plugins", row: { name: "request-transformer", config: {
+        add: { body: ["hidden-body"], querystring: ["hidden-query"] }, append: { body: ["hidden-append"] }, replace: { uri: "hidden-uri", body: ["hidden-replace"] },
+      } }, masked: { config: { add: { body: REDACTED, querystring: REDACTED }, append: { body: REDACTED }, replace: { uri: REDACTED, body: REDACTED } } } },
+      { entity: "plugins", row: { name: "response-transformer", config: {
+        add: { json: ["hidden-add"] }, append: { json: ["hidden-append"] }, replace: { json: ["hidden-replace"] },
+      } }, masked: { config: { add: { json: REDACTED }, append: { json: REDACTED }, replace: { json: REDACTED } } } },
+    ];
+    for (const [i, { entity, row, masked }] of cases.entries()) {
+      const id = "mask" + i;
+      (store[entity] ??= new Map()).set(id, { id, ...row });
+      const path = "/entities/" + entity;
+      const detail = await get(viewer, path + "/" + id);
+      expect(detail.statusCode).toBe(200);
+      expect(detail.json()).toMatchObject(masked);
+      expect((await get(viewer, path)).body).not.toContain("hidden-");
+      if (entity === "plugins") {
+        const schema = await get(viewer, "/schemas/plugins/" + row.name);
+        expect(schema.statusCode).toBe(200);
+        expect(schema.body).not.toContain("hidden-default");
+      }
+      const saved = await send(editor, "PATCH", path + "/" + id, masked);
+      expect(saved.statusCode).toBe(200);
+      expect(saved.json()).toMatchObject(masked);
+      expect(store[entity]!.get(id)).toEqual({ id, ...row });
+      expect((await lastAudit()).detail).toMatchObject({ before: masked, after: masked });
+      expect(JSON.stringify(await lastAudit())).not.toContain("hidden-");
+      await db.query("INSERT INTO audit (action, detail) VALUES ('entity.updated', $1)", [{ entity, before: row, after: row }]);
+      const audit = await admin.a.inject({ url: "/api/audit", cookies: { [SESSION_COOKIE]: admin.cookie } });
+      expect(audit.body).not.toContain("hidden-");
+      expect(audit.json().data[0].detail).toMatchObject({ before: masked, after: masked });
+    }
   });
 
   it("redacts a whole plugin configuration when its schema cannot be read (fail closed)", async () => {

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { OIDC_CALLBACK_PATH, type Config } from "../config.js";
 import {
   audit, checkFactor, checkLoginPassword, checkPassword, createSession, deleteSession, revokeUserSessions, hashPassword, lockUser,
-  publicUser, recordLoginFailure, sessionIsActive, sha256, token, type AuthMethod, type AuthUser, type Role,
+  publicUser, recordConfirmationFailure, recordLoginFailure, sessionIsActive, sha256, token, type AuthMethod, type AuthUser, type Role,
 } from "../lib/auth.js";
 import { inTransaction, type Db, type Transaction } from "../lib/db.js";
 import { clearMfa, consumeMfaCode, createRecoveryCodes, matchUserTotp, totpAad } from "../lib/mfa.js";
@@ -11,6 +11,7 @@ import { connectionIdentity, connectionIdentityMatches, type ConnectionIdentity 
 import { createOidcLogin } from "../lib/oidc.js";
 import { encryptSecret } from "../lib/secrets.js";
 import { generateTotpSecret } from "../lib/totp.js";
+import { delayPasswordAttempt, passwordGate } from "../lib/login-failures.js";
 
 export const SESSION_COOKIE = "kyui_session";
 const OIDC_BROWSER_COOKIE = "kyui_oidc_browser";
@@ -101,12 +102,15 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
     if (!body.success) return invalid(reply);
     // Keep Argon2 outside the row lock and recheck the account before accepting the result.
     const { account, passwordMatches } = await checkLoginPassword(db, body.data.email, body.data.password);
+    let delay = false;
     const result = await inTransaction(db, async (tx) => {
       const user = await lockUser(tx, account?.id ?? null);
-      const current = user && account && !locked(user) && user.password_hash === account.password_hash
+      const current = user && account && user.password_hash === account.password_hash
         && user.sessions_revoked_at === account.sessions_revoked_at;
-      if (!current || !passwordMatches) {
-        if (failureLimit) await recordLoginFailure(tx, current ? user : undefined, failureLimit);
+      const gate = await passwordGate(tx, current ? user.id : null, body.data.email, req.ip, failureLimit,
+        Boolean(current && passwordMatches), config.masterKey);
+      delay = gate.delay;
+      if (!current || !gate.allowed || (user.totp_enabled_at && locked(user))) {
         await audit(tx, null, "login.failed", auditFailure(req, "local", "invalid_credentials"), req.ip);
         reply.code(401);
         return invalidLogin;
@@ -114,6 +118,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
       if (!user.totp_enabled_at) return signIn(tx, user, req, "local");
       return { mfaRequired: true, challengeToken: await startMfa(tx, user, "local") };
     });
+    if (delay) await delayPasswordAttempt();
     reply.header("Cache-Control", "no-store");
     return "kind" in result && result.kind === "session" ? sendSession(reply, result) : result;
   });
@@ -223,7 +228,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
       const step = await inTransaction(db, async (tx) => {
         const user = await lockUser(tx, result.userId);
         if (!user) return { kind: "unlinked" } as const;
-        if (locked(user)) return { kind: "locked" } as const;
+        if (user.totp_enabled_at && locked(user)) return { kind: "locked" } as const;
         const { rows: [timing] } = await tx.query<{ verified_at: Date; valid: boolean }>(
           "SELECT clock_timestamp() AS verified_at, ($2::timestamptz IS NULL OR $1::timestamptz > $2::timestamptz) AS valid",
           [result.startedAt, user.sessions_revoked_at]);
@@ -307,9 +312,9 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
         reply.code(403);
         return { message: "Current password is wrong" };
       }
-      const step = locked(user) ? null : matchUserTotp(config.masterKey, user, body.data.code);
+      const step = failureLimit && user.confirmation_locked ? null : matchUserTotp(config.masterKey, user, body.data.code);
       if (step === null) {
-        if (failureLimit && !locked(user)) await recordLoginFailure(tx, user, failureLimit);
+        if (failureLimit && !user.confirmation_locked) await recordConfirmationFailure(tx, user, failureLimit);
         reply.code(400);
         return { message: "Invalid authentication code" };
       }

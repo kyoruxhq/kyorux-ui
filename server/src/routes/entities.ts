@@ -6,7 +6,7 @@ import type { Connection, Connections } from "../lib/connections.js";
 import { KyoruxError, type KyoruxClient } from "../lib/kyorux.js";
 import { describeCert } from "../lib/certs.js";
 import {
-  adminPath, DEFAULT_ADMIN_PLUGINS, ENTITIES, isEntityKey, maskPluginSnapshot, nextOffset, PLUGIN_NAME,
+  adminPath, DEFAULT_ADMIN_PLUGINS, ENTITIES, isEntityKey, maskEntitySnapshot, nextOffset, PLUGIN_NAME,
   redactEntity, resolveRedacted, restrictedPlugin, revealedSecrets, stripSecretDefaults, type PluginPolicy, type Target,
 } from "../lib/entities.js";
 
@@ -61,7 +61,7 @@ export async function writeEntity(db: Queryable, req: FastifyRequest, connection
   const actor = user.email;
   const admin = (req.gatewayRole ?? user.role) === "admin";
   const plugin = entity.entity === "plugins";
-  const snapshot = (value: unknown) => plugin ? maskPluginSnapshot(value, policy) : value;
+  const snapshot = (value: unknown) => maskEntitySnapshot(entity.entity, value, policy);
   const op = method === "POST" ? "created" : method === "PATCH" ? "updated" : "deleted";
   const record = (status: number, before: unknown, after: unknown, id: unknown) =>
     audit(db, user, `entity.${op}`, {
@@ -194,7 +194,7 @@ export function registerEntityRoutes(app: FastifyInstance, { db, pluginPolicy, c
     try {
       const res = await found.client.request("GET", path, req.session!.user.email);
       if (res.status !== 200) return forward(req, reply, res.status, res.body);
-      return reply.send(stripSecretDefaults(res.body, kind === "plugin" && pluginPolicy.maskFields));
+      return reply.send(stripSecretDefaults(res.body, kind === "plugin" && pluginPolicy.maskFields, kind === "plugin" ? name : undefined));
     } catch (err) {
       return kyoruxFailure(req, reply, err);
     }
