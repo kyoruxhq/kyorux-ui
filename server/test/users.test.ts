@@ -23,8 +23,8 @@ let app: FastifyInstance;
 
 type Auth = { cookie: string; csrf: string };
 
-async function replica() {
-  const a = await buildApp({ config, db, connections: new Connections(db, config.masterKey) });
+async function replica(settings = config) {
+  const a = await buildApp({ config: settings, db, connections: new Connections(db, settings.masterKey, settings.gatewayPolicy) });
   apps.push(a);
   return a;
 }
@@ -59,8 +59,8 @@ async function findAdmin() {
   return (await db.query<{ id: string }>("SELECT id FROM users WHERE email = $1", [ADMIN.email])).rows[0]!.id;
 }
 
-async function setup(auth: Auth) {
-  const response = await send(auth, "POST", "/api/me/mfa/setup");
+async function setup(auth: Auth, currentPassword = MEMBER.password) {
+  const response = await send(auth, "POST", "/api/me/mfa/setup", { currentPassword });
   expect(response.statusCode).toBe(200);
   expect(response.headers["cache-control"]).toBe("no-store");
   return response.json().secret as string;
@@ -70,9 +70,9 @@ function codeAt(secret: string, step = STEP) {
   return totpAtStep(decodeBase32(secret), step);
 }
 
-async function enroll(auth: Auth) {
-  const secret = await setup(auth);
-  const response = await send(auth, "POST", "/api/me/mfa/confirm", { code: codeAt(secret, STEP - 1) });
+async function enroll(auth: Auth, currentPassword = MEMBER.password) {
+  const secret = await setup(auth, currentPassword);
+  const response = await send(auth, "POST", "/api/me/mfa/confirm", { currentPassword, code: codeAt(secret, STEP - 1) });
   expect(response.statusCode).toBe(200);
   const recoveryCodes = response.json().recoveryCodes as string[];
   expect(new Set(recoveryCodes).size).toBe(10);
@@ -116,7 +116,7 @@ describe("console user administration", () => {
     ["POST", "", { email: "other@example.test", role: "admin", password: MEMBER.password }, 201],
     ["PATCH", "/role", { role: "editor" }, 204],
     ["POST", "/password", { password: RESET }, 204],
-    ["POST", "/mfa/reset", undefined, 204],
+    ["POST", "/mfa/reset", { currentPassword: ADMIN.password }, 204],
     ["DELETE", "", undefined, 204],
   ] as const)("authorizes %s /api/users…%s only for admins", async (method, suffix, payload, status) => {
     const target = await addUser("viewer");
@@ -204,7 +204,7 @@ describe("console user administration", () => {
     const admin = session(await credentials());
     for (const [path, payload] of [
       ["password", { currentPassword: MEMBER.password, newPassword: RESET }],
-      ["mfa/setup", {}], ["mfa/confirm", { code: "123456" }],
+      ["mfa/setup", { currentPassword: MEMBER.password }], ["mfa/confirm", { currentPassword: MEMBER.password, code: "123456" }],
       ["mfa/disable", { currentPassword: MEMBER.password, code: "123456" }],
     ] as const) {
       expect((await send(viewer, "POST", `/api/me/${path}`, { ...payload, role: "admin" })).statusCode).toBe(400);
@@ -229,6 +229,7 @@ describe("console user administration", () => {
 
     const asEditor = session(await mfa(await challenge(), recoveryCodes[0]!));
     const beforeReset = await challenge();
+    await db.query("UPDATE users SET locked_until = now() + interval '1 minute' WHERE id = $1", [id]);
     expect((await send(admin, "POST", `${root}/password`, { password: RESET })).statusCode).toBe(204);
     expect((await send(asEditor, "GET", "/api/me")).statusCode).toBe(401);
     expect((await credentials(MEMBER)).statusCode).toBe(401);
@@ -237,7 +238,7 @@ describe("console user administration", () => {
     const changed = { ...MEMBER, password: RESET };
     const afterReset = session(await mfa(await challenge(changed), recoveryCodes[1]!));
     const beforeMfaReset = await challenge(changed);
-    expect((await send(admin, "POST", `${root}/mfa/reset`)).statusCode).toBe(204);
+    expect((await send(admin, "POST", `${root}/mfa/reset`, { currentPassword: ADMIN.password })).statusCode).toBe(204);
     expect((await send(afterReset, "GET", "/api/me")).statusCode).toBe(401);
     expect((await mfa(beforeMfaReset, recoveryCodes[2]!)).statusCode).toBe(401);
     expect((await credentials(changed)).json()).toMatchObject({ user: { role: "editor" }, mfaEnabled: false });
@@ -256,6 +257,84 @@ describe("console user administration", () => {
 });
 
 describe("TOTP enrollment and login", () => {
+  it("checks the acting user's password before setup, confirmation and administrator reset", async () => {
+    const id = await addUser("editor");
+    const auth = session(await credentials(MEMBER));
+    const admin = session(await credentials());
+    const secret = await setup(auth);
+    const code = codeAt(secret);
+    for (const [url, payload] of [["/api/me/mfa/setup", {}], ["/api/me/mfa/confirm", { code }]] as const) {
+      expect((await send(auth, "POST", url, payload)).statusCode).toBe(400);
+      expect((await send(auth, "POST", url, { ...payload, currentPassword: "wrong" })).statusCode).toBe(403);
+    }
+    const confirmed = await send(auth, "POST", "/api/me/mfa/confirm", { code, currentPassword: MEMBER.password });
+    expect(confirmed.statusCode).toBe(200);
+    expect((await send(auth, "POST", "/api/me/mfa/setup", { currentPassword: MEMBER.password })).statusCode).toBe(409);
+    const reset = `/api/users/${id}/mfa/reset`;
+    expect((await send(admin, "POST", reset)).statusCode).toBe(400);
+    expect((await send(admin, "POST", reset, { currentPassword: MEMBER.password })).statusCode).toBe(403);
+    expect((await send(auth, "GET", "/api/me")).json().mfaEnabled).toBe(true);
+    expect((await send(admin, "POST", reset, { currentPassword: ADMIN.password })).statusCode).toBe(204);
+  });
+
+  it("supports the explicit legacy enrollment setting", async () => {
+    const legacy = await replica({ ...config, mfaRequirePassword: false });
+    const auth = session(await credentials(ADMIN, legacy));
+    const res = await send(auth, "POST", "/api/me/mfa/setup", undefined, legacy);
+    expect(res.statusCode).toBe(200);
+    expect((await send(auth, "POST", "/api/me/mfa/confirm", { code: codeAt(res.json().secret) }, legacy)).statusCode).toBe(200);
+  });
+
+  it("shares the lockout between password confirmation and MFA enrollment codes", async () => {
+    const id = await addUser("editor");
+    const settings = { ...config, accountFailureLimit: 2 };
+    const a = await replica(settings);
+    const b = await replica(settings);
+    const auth = session(await credentials(MEMBER, a));
+    const secret = await setup(auth);
+    const confirm = (replica: FastifyInstance, currentPassword: string, code: string) =>
+      send(auth, "POST", "/api/me/mfa/confirm", { currentPassword, code }, replica);
+    expect((await confirm(a, "wrong", codeAt(secret))).statusCode).toBe(403);
+    expect((await confirm(b, MEMBER.password, "wrong")).statusCode).toBe(400);
+    expect((await confirm(a, MEMBER.password, codeAt(secret))).statusCode).toBe(403);
+    expect((await send(auth, "GET", "/api/me", undefined, b)).json().mfaEnabled).toBe(false);
+    await db.query("UPDATE users SET locked_until = now() - interval '1 second' WHERE id = $1", [id]);
+    expect((await confirm(b, MEMBER.password, codeAt(secret))).statusCode).toBe(200);
+  });
+
+  it("locks password attempts across replicas and clears failures on success or expiry", async () => {
+    const a = await replica({ ...config, accountFailureLimit: 2 });
+    const b = await replica({ ...config, accountFailureLimit: 2 });
+    const wrong = { email: ADMIN.email.toUpperCase(), password: "wrong" };
+    expect((await credentials(wrong, a)).statusCode).toBe(401);
+    session(await credentials(ADMIN, b));
+    await Promise.all([credentials(wrong, a), credentials(wrong, b)]);
+    expect((await credentials(ADMIN, a)).statusCode).toBe(401);
+    expect((await db.query("SELECT failed_logins FROM users")).rows[0].failed_logins).toBe(2);
+    await db.query("UPDATE users SET locked_until = now() - interval '1 second'");
+    session(await credentials(ADMIN, b));
+    expect((await db.query("SELECT failed_logins FROM users")).rows[0].failed_logins).toBe(0);
+  });
+
+  it("locks all outstanding MFA challenges across replicas until the account lock expires", async () => {
+    const id = await addUser("editor");
+    const { recoveryCodes } = await enroll(session(await credentials(MEMBER)));
+    const other = await replica();
+    const first = await challenge();
+    const second = await challenge();
+    const third = await challenge();
+    for (let i = 0; i < 5; i++) {
+      const pair = await Promise.all([mfa(first, "bad"), mfa(second, "bad", other)]);
+      expect(pair.map(r => r.statusCode)).toEqual(i === 4 ? [429, 429] : [401, 401]);
+    }
+    expect((await credentials(MEMBER, other)).statusCode).toBe(401);
+    expect((await mfa(third, recoveryCodes[0]!, await replica())).statusCode).toBe(401);
+    expect((await db.query("SELECT failed_logins FROM users WHERE id = $1", [id])).rows[0].failed_logins).toBe(10);
+    await db.query("UPDATE users SET locked_until = now() - interval '1 second' WHERE id = $1", [id]);
+    session(await mfa(third, recoveryCodes[0]!, other));
+    expect((await db.query("SELECT failed_logins FROM users WHERE id = $1", [id])).rows[0].failed_logins).toBe(0);
+  });
+
   it("encrypts pending setup, binds it to the user and enables MFA only after confirmation", async () => {
     const id = await addUser("editor");
     const auth = session(await credentials(MEMBER));
@@ -267,8 +346,8 @@ describe("TOTP enrollment and login", () => {
     expect(decryptSecret(config.masterKey, stored.totp_secret_enc, `totp:${id}`) === secret).toBe(true);
     expect(() => decryptSecret(config.masterKey, stored.totp_secret_enc, `totp:unknown-user`)).toThrow();
     expect((await credentials(MEMBER)).json().mfaEnabled).toBe(false);
-    expect((await send(auth, "POST", "/api/me/mfa/confirm", { code: "x" })).statusCode).toBe(400);
-    const confirm = () => send(auth, "POST", "/api/me/mfa/confirm", { code: codeAt(secret) });
+    expect((await send(auth, "POST", "/api/me/mfa/confirm", { currentPassword: MEMBER.password, code: "x" })).statusCode).toBe(400);
+    const confirm = () => send(auth, "POST", "/api/me/mfa/confirm", { currentPassword: MEMBER.password, code: codeAt(secret) });
     expect((await confirm()).statusCode).toBe(200);
     expect((await confirm()).statusCode).toBe(409);
     expect((await send(other, "GET", "/api/me")).statusCode).toBe(401);
@@ -325,10 +404,29 @@ describe("TOTP enrollment and login", () => {
     expect((await db.query("SELECT id FROM mfa_recovery_codes WHERE used_at IS NOT NULL")).rowCount).toBe(1);
   });
 
+  it("counts failed codes across challenges and replicas until a complete sign-in", async () => {
+    const id = await addUser("editor");
+    const { recoveryCodes } = await enroll(session(await credentials(MEMBER)));
+    const second = await replica();
+    await db.query("UPDATE users SET failed_logins = 8, last_failed_login_at = now() WHERE id = $1", [id]);
+    expect((await mfa(await challenge(), "wrong")).statusCode).toBe(401);
+    const next = await challenge();
+    expect((await mfa(next, "wrong", second)).statusCode).toBe(401);
+    expect((await credentials(MEMBER)).statusCode).toBe(401);
+    expect((await mfa(next, recoveryCodes[0]!)).statusCode).toBe(401);
+    session(await credentials(ADMIN));
+    const failures = async () => (await db.query("SELECT failed_logins FROM users WHERE id = $1", [id])).rows[0].failed_logins;
+    expect(await failures()).toBe(10);
+    await db.query("UPDATE users SET locked_until = now() - interval '1 second' WHERE id = $1", [id]);
+    session(await mfa(next, recoveryCodes[0]!, second));
+    expect(await failures()).toBe(0);
+  });
+
   it("invalidates a challenge after five failures and independently limits requests by peer IP", async () => {
     await addUser("editor");
     const { recoveryCodes } = await enroll(session(await credentials(MEMBER)));
     const challengeToken = await challenge();
+    const next = await challenge();
     for (const expected of [401, 401, 401, 401, 429]) {
       expect((await mfa(challengeToken, "nope")).statusCode).toBe(expected);
     }
@@ -338,7 +436,7 @@ describe("TOTP enrollment and login", () => {
         headers: { "x-forwarded-for": `192.0.2.${i + 1}` }, payload: { challengeToken, code: "nope" } });
       expect(res.statusCode).toBe(i === 4 ? 429 : 401);
     }
-    expect((await mfa(await challenge(), recoveryCodes[0]!)).statusCode).toBe(429);
+    expect((await mfa(next, recoveryCodes[0]!)).statusCode).toBe(429);
   });
 
   it("requires a current password and a valid code to disable MFA and clears remaining credentials", async () => {
@@ -368,13 +466,13 @@ describe("TOTP enrollment and login", () => {
     expect((await send(admin, "POST", `${root}/password`, { password: RESET })).statusCode).toBe(204);
     const member = { ...MEMBER, password: RESET };
     const auth = session(await credentials(member));
-    const first = await enroll(auth);
+    const first = await enroll(auth, RESET);
     const challengeToken = await challenge(member);
     expect((await mfa(challengeToken, "invalid")).statusCode).toBe(401);
     expect((await mfa(challengeToken, first.recoveryCodes[0]!)).statusCode).toBe(200);
     expect((await send(auth, "POST", "/api/me/mfa/disable", { currentPassword: RESET, code: first.recoveryCodes[1]! })).statusCode).toBe(204);
-    const second = await enroll(auth);
-    expect((await send(admin, "POST", `${root}/mfa/reset`)).statusCode).toBe(204);
+    const second = await enroll(auth, RESET);
+    expect((await send(admin, "POST", `${root}/mfa/reset`, { currentPassword: ADMIN.password })).statusCode).toBe(204);
     expect((await send(admin, "DELETE", root)).statusCode).toBe(204);
 
     const response = await send(admin, "GET", "/api/audit?size=200");

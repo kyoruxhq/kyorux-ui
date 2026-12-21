@@ -1,6 +1,7 @@
 import type { FastifyBaseLogger } from "fastify";
 import type { Db } from "./db.js";
 import type { Connections } from "./connections.js";
+import { KyoruxRedirectError } from "./kyorux.js";
 import { parseProm } from "./prom.js";
 import { aggregate, deltas, snapshot, TRAFFIC_METRIC } from "./metrics.js";
 
@@ -88,7 +89,7 @@ export class MetricsCollector {
       try {
         res = await found.client.text("/metrics", METRICS_ACTOR, this.o.maxBytes);
       } catch (err) {
-        await status({ ok: false, error: `Gateway unreachable: ${(err as Error).message}` });
+        await status({ ok: false, error: err instanceof KyoruxRedirectError ? err.message : `Gateway unreachable: ${(err as Error).message}` });
         await pg.query("COMMIT");
         return true;
       }

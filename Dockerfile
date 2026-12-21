@@ -1,7 +1,7 @@
 # KyUI image: Wolfi base, official Node.js 26 LTS binary (bundles OpenSSL 3.5
 # LTS, like Kyorux), non-root, no compilers or package manager caches at runtime.
 ARG NODE_IMAGE=node:26-bookworm-slim@sha256:5df79989ed685e09f0a98019db4cebfb22fb9df1a53c0161664a011f7ff6b0f1
-ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base@sha256:e9b8c3739e5fb5fc778843a2ce74f8620588c9ddc9c44918cead527abcb0b628
+ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base@sha256:08fde33c72c0d405d41a7176291e445d12572ce9adc8fe494aa0be6e92f826a5
 
 FROM ${NODE_IMAGE} AS build
 WORKDIR /src

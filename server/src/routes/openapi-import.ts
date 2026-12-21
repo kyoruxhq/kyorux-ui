@@ -4,7 +4,7 @@ import type { Queryable, Role } from "../lib/auth.js";
 import type { Connection, Connections } from "../lib/connections.js";
 import type { Db } from "../lib/db.js";
 import { adminPath, isEntityKey, nextOffset } from "../lib/entities.js";
-import { KyoruxError, type KyoruxClient, type Mode, type TokenRole } from "../lib/kyorux.js";
+import { KyoruxError, KyoruxRedirectError, type KyoruxClient, type Mode, type TokenRole } from "../lib/kyorux.js";
 import { compareMatchers, importedRoute, parseOpenApi, parseUpstream, upstreamPath, type OpenApiOperation } from "../lib/openapi.js";
 import { writeBlocked, writeEntity } from "./entities.js";
 
@@ -216,7 +216,8 @@ async function applyImport(db: Queryable, req: FastifyRequest, connection: Conne
         message: res.status < 500 ? gatewayMessage(res.body, `Gateway returned HTTP ${res.status}.`) : `Gateway returned HTTP ${res.status}.` } };
     } catch (err) {
       req.log.warn({ err, entity: result.entity }, "OpenAPI import entity create failed");
-      return { result: { ...result, status: "failed" as const, message: "Could not complete the gateway write. Retry to check for existing entities." } };
+      return { result: { ...result, status: "failed" as const,
+        message: err instanceof KyoruxRedirectError ? err.message : "Could not complete the gateway write. Retry to check for existing entities." } };
     }
   };
 

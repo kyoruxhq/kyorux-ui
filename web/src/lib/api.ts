@@ -1,5 +1,5 @@
 export type Role = "viewer" | "editor" | "admin";
-export type Me = { user: { id: string; email: string; role: Role }; csrfToken: string; mfaEnabled: boolean; canChangePassword: boolean; canAdminister?: boolean; canRevokeSessions?: boolean };
+export type Me = { user: { id: string; email: string; role: Role }; csrfToken: string; mfaEnabled: boolean; mfaRequirePassword: boolean; canChangePassword: boolean; canAdminister?: boolean; canRevokeSessions?: boolean };
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly body: unknown = undefined) { super(message); }

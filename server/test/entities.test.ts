@@ -77,6 +77,16 @@ beforeAll(async () => {
     const { name } = req.params as { name: string };
     if (name === "secret-plugin") return SECRET_PLUGIN_SCHEMA;
     if (name === "session") return SESSION_SCHEMA;
+    if (name === "legacy" || name === "pre-function") return { fields: [{ config: { type: "record", fields: [
+      { pin: { type: "string", referenceable: true, default: "hidden-pin" } },
+      { accessToken: { type: "string", default: "hidden-default" } },
+      { nested: { type: "record", default: { passwd: "hidden-nested" } } },
+      { auth_methods: { type: "set", default: ["bearer"] } },
+      { max_token_size: { type: "integer", default: 16384 } },
+      { unauth_redirect_methods: { type: "set", default: ["GET", "HEAD"] } },
+      { records: { type: "array", elements: { type: "record", fields: [{ value: { encrypted: true } }] } } },
+      { options: { type: "map", values: { referenceable: true } } },
+    ] } }] };
     return reply.code(500).send({ message: "boom" });
   });
   fake.get("/", async () => ({ configuration: { database: dbLess ? "off" : "postgres", kyorux_admin_auth: true },
@@ -89,7 +99,7 @@ beforeAll(async () => {
   });
   fake.get("/schemas/:name", async (req) => ({ fields: [{ name: { type: "string" } }], schema: (req.params as { name: string }).name }));
   const list = (coll: string, size: number, offset?: string, tag?: string) => {
-    const all = [...(store[coll] ?? new Map()).values()].filter((row) => !tag || row.tags?.includes(tag));
+    const all = [...(store[coll] ?? new Map()).values()].filter((row) => !tag || (Array.isArray(row.tags) && row.tags.includes(tag)));
     const start = offset ? Number(offset) : 0;
     const page = all.slice(start, start + size);
     return { data: page, next: start + size < all.length ? `/${coll}?offset=${start + size}&size=${size}` : null };
@@ -168,12 +178,13 @@ afterAll(async () => {
   await db.end();
 });
 
-const cfg = () => loadConfig({
+const cfg = (overrides = {}) => loadConfig({
   KYUI_DATABASE_URL: DB_URL,
   KYUI_COOKIE_SECURE: "false",
   KYUI_KYORUX_URL: `http://127.0.0.1:${(fake.server.address() as { port: number }).port}`,
   KYUI_KYORUX_TOKEN: "console-token-0123456789abcdefghijklmnop",
   KYUI_MASTER_KEY: Buffer.alloc(32, 7).toString("base64"),
+  ...overrides,
 });
 
 beforeEach(async () => {
@@ -181,14 +192,14 @@ beforeEach(async () => {
   await db.query("TRUNCATE users, sessions, audit, connections CASCADE");
   await bootstrapAdmin(db, ADMIN);
   const c = cfg();
-  await new Connections(db, c.masterKey).bootstrap({ ...c.bootstrapConnection!, readOnly: false });
+  await new Connections(db, c.masterKey, c.gatewayPolicy).bootstrap({ ...c.bootstrapConnection!, readOnly: false });
   connId = (await db.query("SELECT id FROM connections")).rows[0].id;
 });
 
 type S = { a: FastifyInstance; cookie: string; csrf: string };
-async function as(role: "viewer" | "editor" | "admin", connectionScopedAccess = false): Promise<S> {
-  const c = { ...cfg(), connectionScopedAccess };
-  const a = await buildApp({ config: c, db, connections: new Connections(db, c.masterKey) });
+async function as(role: "viewer" | "editor" | "admin", connectionScopedAccess = false, overrides = {}): Promise<S> {
+  const c = { ...cfg(overrides), connectionScopedAccess };
+  const a = await buildApp({ config: c, db, connections: new Connections(db, c.masterKey, c.gatewayPolicy) });
   let email = ADMIN.email, password = ADMIN.password;
   if (role !== "admin") {
     email = `${role}@example.test`; password = `${role}-password-1`;
@@ -198,7 +209,7 @@ async function as(role: "viewer" | "editor" | "admin", connectionScopedAccess = 
   return { a, cookie: res.cookies.find((x) => x.name === SESSION_COOKIE)!.value, csrf: res.json().csrfToken };
 }
 const get = (s: S, path: string) => s.a.inject({ method: "GET", url: `/api/connections/${connId}${path}`, cookies: { [SESSION_COOKIE]: s.cookie } });
-const send = (s: S, method: "POST" | "PATCH" | "DELETE", path: string, payload?: unknown, headers: Record<string, string> = {}) =>
+const send = (s: S, method: "POST" | "PATCH" | "DELETE", path: string, payload?: object, headers: Record<string, string> = {}) =>
   s.a.inject({ method, url: `/api/connections/${connId}${path}`, cookies: { [SESSION_COOKIE]: s.cookie },
     headers: { "x-csrf-token": s.csrf, ...headers }, ...(payload === undefined ? {} : { payload }) });
 const toKong = () => seen.filter((r) => !r.url.startsWith("/schemas/"));
@@ -226,6 +237,51 @@ describe("entities: reading", () => {
     expect(keys.data[0].key).toBe(REDACTED);
     const plugin = (await get(s, "/entities/plugins/p1")).json();
     expect(plugin.config).toEqual({ api_key: REDACTED, nested: { password: REDACTED, user: "bob" }, url: "https://x.test" });
+  });
+
+  it("masks unmarked plugin settings, maps, nested records and defaults in reads, edits and audit", async () => {
+    const viewer = await as("viewer");
+    const editor = await as("editor");
+    const sensitive = ["password", "bind_passwd", "clientSecret", "accessToken", "provision_key",
+      "credentials", "privatePem", "AUTH", "bearer", "passphrase", "pin"];
+    const config = {
+      ...Object.fromEntries(sensitive.map(k => [k, "hidden-" + k])),
+      records: [{ value: "hidden-value", apiKey: "hidden-key", label: "public" }],
+      options: { a: "hidden-map" }, add: { headers: ["hidden-header"], querystring: ["hidden-query"] },
+      host: "public", token: null, auth_methods: ["bearer"], hide_credentials: true,
+    };
+    store.plugins!.set("p3", { id: "p3", name: "legacy", config });
+    for (const path of ["/entities/plugins", "/entities/plugins/p3", "/schemas/plugins/legacy"]) {
+      const res = await get(viewer, path);
+      expect(res.statusCode).toBe(200);
+      expect(res.body).not.toContain("hidden-");
+    }
+    const schema = (await get(viewer, "/schemas/plugins/legacy")).json();
+    expect(schema.fields[0].config.fields).toEqual(expect.arrayContaining([
+      { max_token_size: { type: "integer", default: 16384 } },
+      { unauth_redirect_methods: { type: "set", default: ["GET", "HEAD"] } },
+    ]));
+    const shown = (await get(editor, "/entities/plugins/p3")).json().config;
+    for (const key of sensitive) expect(shown[key]).toBe(REDACTED);
+    expect(shown).toMatchObject({ host: "public", token: null, auth_methods: ["bearer"], hide_credentials: true, records: [{ label: "public", value: REDACTED, apiKey: REDACTED }] });
+    const saved = await send(editor, "PATCH", "/entities/plugins/p3", { config: { ...shown, host: "changed" } });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.body).not.toContain("hidden-");
+    expect(store.plugins!.get("p3")!.config).toEqual({ ...config, host: "changed" });
+    const { detail } = await lastAudit();
+    expect(JSON.stringify(detail)).not.toContain("hidden-");
+    expect(detail.before.config.host).toBe("public");
+    expect(detail.after.config.host).toBe("changed");
+    store.plugins!.set("p4", { id: "p4", name: "bad/name", config });
+    expect((await get(viewer, "/entities/plugins/p4")).json().config).toBe(REDACTED);
+  });
+
+  it("supports explicit legacy plugin settings while keeping encrypted fields masked", async () => {
+    const editor = await as("editor", false, { KYUI_MASK_PLUGIN_FIELDS: "false", KYUI_ADMIN_ONLY_PLUGINS: "" });
+    const saved = await send(editor, "POST", "/entities/plugins", { name: "pre-function", config: { accessToken: "legacy" } });
+    expect(saved.statusCode).toBe(201);
+    expect(saved.json().config.accessToken).toBe("legacy");
+    expect((await get(editor, "/entities/plugins/p1")).json().config.api_key).toBe(REDACTED);
   });
 
   it("redacts a whole plugin configuration when its schema cannot be read (fail closed)", async () => {
@@ -273,6 +329,41 @@ describe("entities: writing", () => {
     expect(res.json().name).toBe("x");
     expect((await send(editor, "DELETE", "/entities/services/s2")).statusCode).toBe(204);
     expect(store.services!.has("s2")).toBe(false);
+  });
+
+  it("checks both the stored and proposed plugin name, including nested creates and enable-only edits", async () => {
+    const editor = await as("editor");
+    const admin = await as("admin");
+    for (const name of ["pre-function", "post-function", "serverless-functions", "aws-lambda", "azure-functions", "http-log"]) {
+      expect((await send(editor, "POST", "/entities/plugins", { name })).statusCode).toBe(403);
+      expect((await send(editor, "POST", "/entities/services/s1/plugins", { name })).statusCode).toBe(403);
+    }
+    expect(toKong()).toEqual([]);
+    const created = await send(admin, "POST", "/entities/plugins", { name: "pre-function", enabled: false, config: { access: ["private source"] } });
+    expect(created.statusCode).toBe(201);
+    expect((await lastAudit()).detail.after.config).toBe(REDACTED);
+    const path = "/entities/plugins/" + created.json().id;
+    expect((await get(editor, path)).json().config).toBe(REDACTED);
+    expect((await get(admin, path)).json().config.access).toEqual(["private source"]);
+    for (const change of [{ enabled: true }, { config: {} }, { name: "cors" }]) {
+      expect((await send(editor, "PATCH", path, change)).statusCode).toBe(403);
+    }
+    expect((await send(editor, "PATCH", "/entities/plugins/p1", { name: "post-function" })).statusCode).toBe(403);
+    expect(toKong().filter(r => r.method === "PATCH")).toHaveLength(0);
+    expect((await send(admin, "PATCH", path, { enabled: true })).statusCode).toBe(200);
+    expect((await send(editor, "POST", "/entities/plugins", { name: "cors", config: {} })).statusCode).toBe(201);
+  });
+
+  it("uses the connection grant and configurable plugin list", async () => {
+    const s = await as("admin", true, { KYUI_ADMIN_ONLY_PLUGINS: "custom, cors" });
+    await db.query(`INSERT INTO connection_grants (connection_id, kind, principal, user_id, role)
+      SELECT $1, 'user', id::text, id, 'editor' FROM users WHERE email = $2`, [connId, ADMIN.email]);
+    const create = (name: string) => send(s, "POST", "/entities/plugins", { name });
+    expect((await create("custom")).statusCode).toBe(403);
+    expect((await create("cors")).statusCode).toBe(403);
+    expect((await create("pre-function")).statusCode).toBe(201);
+    await db.query("UPDATE connection_grants SET role = 'admin'");
+    expect((await create("custom")).statusCode).toBe(201);
   });
 
   it("requires the CSRF token", async () => {
@@ -589,6 +680,18 @@ describe("console audit view", () => {
     expect((await auditGet(await as("admin"))).statusCode).toBe(200);
   });
 
+  it("masks legacy plugin snapshots on read without rewriting audit history", async () => {
+    const admin = await as("admin");
+    const row = { name: "legacy", config: { redis_password: "hidden-value", host: "redis" } };
+    await db.query("INSERT INTO audit (action, detail) VALUES ('entity.updated', $1)", [
+      { entity: "plugins", before: row, after: { ...row, name: "pre-function" } },
+    ]);
+    const result = await auditGet(admin, "?entity=plugins");
+    expect(result.body).not.toContain("hidden-value");
+    expect(result.json().data[0].detail.before.config).toEqual({ redis_password: REDACTED, host: "redis" });
+    expect(result.json().data[0].detail.after.config).toBe(REDACTED);
+  });
+
   it("lists newest first with filters and keyset paging", async () => {
     const editor = await as("editor");
     await send(editor, "POST", "/entities/services", { name: "a1", host: "a.internal" });
@@ -644,7 +747,7 @@ describe("traffic metrics", () => {
     `kong_bandwidth_bytes{service="orders-api",route="orders",direction="ingress",workspace="default",consumer=""} ${ok * 100}`,
     `kong_bandwidth_bytes{service="orders-api",route="orders",direction="egress",workspace="default",consumer=""} ${ok * 1000}`,
   ].join("\n");
-  const collector = (opts = {}) => new MetricsCollector(db, new Connections(db, cfg().masterKey), { warn: () => undefined } as never, opts);
+  const collector = (opts = {}) => new MetricsCollector(db, new Connections(db, cfg().masterKey, cfg().gatewayPolicy), { warn: () => undefined } as never, opts);
   const T0 = Date.now() - 10 * 60_000;
   const at = (s: number) => new Date(T0 + s * 1000);
   const totals = async (s: S, qs = "") => (await get(s, `/metrics?range=1h${qs}`)).json().totals;

@@ -137,6 +137,7 @@ test("admin manages users and editor signs in with TOTP and one-time recovery", 
     await expect(editor.getByRole("button", { name: "New service" })).toBeVisible();
     await expect(editor.getByRole("link", { name: "Users", exact: true })).toHaveCount(0);
     await editor.getByRole("button", { name: editorEmail, exact: true }).click();
+    await editor.getByRole("form", { name: "Set up MFA" }).getByLabel("Current KyUI password").fill(password);
     await editor.getByRole("button", { name: "Set up MFA" }).click();
     const qrCode = editor.getByRole("img", { name: "Authenticator setup QR code" });
     await expect(qrCode).toBeVisible();
@@ -148,6 +149,7 @@ test("admin manages users and editor signs in with TOTP and one-time recovery", 
     // Use the previous allowed step to enroll, leaving a fresh code for login.
     // Avoid starting the form submit on a step boundary.
     await expect.poll(() => Date.now() % 30_000 < 25_000, { timeout: 8000 }).toBe(true);
+    await editor.getByRole("form", { name: "Confirm MFA setup" }).getByLabel("Current KyUI password").fill(password);
     await editor.getByLabel("Authentication code").fill(totp(secret, Math.floor(Date.now() / 30_000) - 1));
     await editor.getByRole("button", { name: "Confirm setup" }).click();
     const codes = editor.getByRole("list", { name: "Recovery codes" }).getByRole("listitem");
@@ -190,6 +192,9 @@ test("admin manages users and editor signs in with TOTP and one-time recovery", 
     const editorRow = admin.getByRole("row", { name: new RegExp(editorEmail) });
     admin.on("dialog", (dialog) => void dialog.accept());
     await editorRow.getByRole("button", { name: "Disable MFA" }).click();
+    const reset = admin.getByRole("form", { name: "Disable MFA" });
+    await reset.getByLabel("Your current KyUI password").fill(process.env.KYUI_E2E_PASSWORD ?? "local-admin-password");
+    await reset.getByRole("button", { name: "Save" }).click();
     await expect(editorRow.getByText("Disabled", { exact: true })).toBeVisible();
     expect((await editor.request.get("/api/me")).status()).toBe(401);
     await editor.reload();

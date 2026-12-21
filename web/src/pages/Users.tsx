@@ -4,7 +4,8 @@ import { OneTimeSecrets } from "../components/OneTimeSecrets";
 import { api, type Me, type Role } from "../lib/api";
 
 type ConsoleUser = Me["user"] & { mfaEnabled: boolean; createdAt: string; lastLoginAt: string | null };
-type Edit = { action: "role" | "password"; user: ConsoleUser };
+type Edit = { action: "role" | "password" | "mfa/reset"; user: ConsoleUser };
+const TITLES = { role: "Change role", password: "Reset password", "mfa/reset": "Disable MFA" };
 const ROLES: Role[] = ["viewer", "editor", "admin"];
 
 function RoleField({ initial }: { initial: Role }) {
@@ -15,7 +16,7 @@ function DateCell({ value }: { value: string | null }) {
   return value ? <time dateTime={value}>{new Date(value).toLocaleString()}</time> : "Never";
 }
 
-export function UsersPage({ self, canRevokeSessions }: { self: Me["user"]; canRevokeSessions: boolean }) {
+export function UsersPage({ self, canRevokeSessions, mfaRequirePassword }: { mfaRequirePassword: boolean; self: Me["user"]; canRevokeSessions: boolean }) {
   const qc = useQueryClient();
   const users = useQuery({ queryKey: ["users"], queryFn: () => api<{ data: ConsoleUser[] }>("/api/users") });
   const [adding, setAdding] = useState(false);
@@ -61,16 +62,15 @@ export function UsersPage({ self, canRevokeSessions }: { self: Me["user"]; canRe
     void run(async () => {
       await api(`/api/users/${item.user.id}/${item.action}`, item.action === "role"
         ? { method: "PATCH", body: { role: data.get("role") } }
-        : { method: "POST", body: { password: data.get("password") } });
+        : { method: "POST", body: Object.fromEntries(data) });
       setEdit(null);
     });
   }
 
-  function confirmAction(user: ConsoleUser, action: "delete" | "reset") {
-    const deleting = action === "delete";
-    if (!window.confirm(deleting ? `Delete ${user.email}?` : `Disable MFA for ${user.email} and sign out their sessions?`)) return;
+  function deleteUser(user: ConsoleUser) {
+    if (!window.confirm(`Delete ${user.email}?`)) return;
     void run(async () => {
-      await api(`/api/users/${user.id}${deleting ? "" : "/mfa/reset"}`, { method: deleting ? "DELETE" : "POST" });
+      await api(`/api/users/${user.id}`, { method: "DELETE" });
     });
   }
 
@@ -109,12 +109,15 @@ export function UsersPage({ self, canRevokeSessions }: { self: Me["user"]; canRe
         </form>
       )}
       {edit && (
-        <form className="card form" key={`${edit.user.id}:${edit.action}`} aria-label={edit.action === "role" ? "Change role" : "Reset password"}
+        <form className="card form" key={`${edit.user.id}:${edit.action}`} aria-label={TITLES[edit.action]}
           onSubmit={(e) => saveEdit(e, edit)}>
-          <h2>{edit.action === "role" ? "Change role" : "Reset password"}</h2>
+          <h2>{TITLES[edit.action]}</h2>
           <p>{edit.user.email}</p>
           {edit.action === "role" ? <RoleField initial={edit.user.role} />
-            : <label>New password<input name="password" type="password" autoComplete="new-password" required minLength={12} maxLength={1024} /></label>}
+            : edit.action === "mfa/reset" ? <>
+              <p>This will sign out all sessions for this user.</p>
+              {mfaRequirePassword && <label>Your current KyUI password<input name="currentPassword" type="password" autoComplete="current-password" required maxLength={1024} /></label>}
+            </> : <label>New password<input name="password" type="password" autoComplete="new-password" required minLength={12} maxLength={1024} /></label>}
           <div className="form-actions row">
             <button className="btn-primary" disabled={busy}>Save</button>
             <button className="btn-secondary" type="button" disabled={busy} onClick={() => { setEdit(null); setError(""); }}>Cancel</button>
@@ -136,8 +139,8 @@ export function UsersPage({ self, canRevokeSessions }: { self: Me["user"]; canRe
                   {user.id !== self.id && <>
                     <button className="btn-ghost" disabled={busy} onClick={() => { setAdding(false); setGenerated(null); setError(""); setEdit({ user, action: "password" }); }}>Reset password</button>
                     {canRevokeSessions && <button className="btn-ghost" disabled={busy} onClick={() => revokeSessions(user)}>Revoke sessions</button>}
-                    {user.mfaEnabled && <button className="btn-ghost danger" disabled={busy} onClick={() => confirmAction(user, "reset")}>Disable MFA</button>}
-                    <button className="btn-ghost danger" disabled={busy} onClick={() => confirmAction(user, "delete")}>Delete</button>
+                    {user.mfaEnabled && <button className="btn-ghost danger" disabled={busy} onClick={() => { setAdding(false); setGenerated(null); setError(""); setEdit({ user, action: "mfa/reset" }); }}>Disable MFA</button>}
+                    <button className="btn-ghost danger" disabled={busy} onClick={() => deleteUser(user)}>Delete</button>
                   </>}
                 </div>
               </td>

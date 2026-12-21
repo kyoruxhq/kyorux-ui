@@ -38,9 +38,18 @@ services:
     environment:
       KYUI_DATABASE_URL: postgres://kyorux:${POSTGRES_PASSWORD}@postgres:5432/kyui
       KYUI_COOKIE_SECURE: "false"   # local http only; keep "true" behind TLS
+      KYUI_TRUST_PROXY: "${KYUI_TRUST_PROXY:-false}"
+      KYUI_LOGIN_LOCKOUT: "${KYUI_LOGIN_LOCKOUT:-true}"
       KYUI_BOOTSTRAP_ADMIN_EMAIL: ${KYUI_BOOTSTRAP_ADMIN_EMAIL:?set KYUI_BOOTSTRAP_ADMIN_EMAIL in .env}
       KYUI_BOOTSTRAP_ADMIN_PASSWORD: ${KYUI_BOOTSTRAP_ADMIN_PASSWORD:?set KYUI_BOOTSTRAP_ADMIN_PASSWORD in .env}
       KYUI_MASTER_KEY: ${KYUI_MASTER_KEY:?set KYUI_MASTER_KEY in .env (openssl rand -base64 32)}
+      # Optional controls use server defaults when unset.
+      KYUI_ALLOWED_GATEWAY_ORIGINS:
+      KYUI_ALLOWED_GATEWAY_CIDRS:
+      KYUI_ADMIN_ONLY_PLUGINS:
+      KYUI_MASK_PLUGIN_FIELDS:
+      KYUI_ACCOUNT_FAILURE_LIMIT:
+      KYUI_MFA_REQUIRE_PASSWORD:
       # first connection, created only when KyUI has none (then managed in Connections)
       KYUI_KYORUX_NAME: local
       KYUI_KYORUX_ENV: play

@@ -1,3 +1,4 @@
+import type { GatewayPolicy } from "./gateway-url.js";
 import { Agent, fetch } from "undici";
 
 export type KyoruxTarget = { url: string; token: string | null; tlsInsecure: boolean; caPem: string | null };
@@ -7,7 +8,7 @@ export type KyoruxResponse<T> = { status: number; body: T };
 export type KyoruxClient = {
   /** Throws KyoruxError on a non-2xx answer. */
   get: <T = unknown>(path: string, actor: string) => Promise<T>;
-  /** Returns any HTTP answer; throws only when the Admin API cannot be reached. */
+  /** Returns non-redirect HTTP responses. Redirects and transport failures throw. */
   request: <T = unknown>(method: string, path: string, actor: string, body?: unknown) => Promise<KyoruxResponse<T>>;
   /** GET a text resource (e.g. Prometheus metrics), reading at most maxBytes; `truncated` when it was longer. */
   text: (path: string, actor: string, maxBytes: number) => Promise<{ status: number; text: string; truncated: boolean }>;
@@ -18,32 +19,54 @@ export class KyoruxError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
+export class KyoruxRedirectError extends KyoruxError {
+  constructor(status: number) {
+    super(`Kyorux Admin API returned HTTP ${status}. Redirects are disabled. Configure the final Admin API URL.`, 502);
+  }
+}
+
 /** Admin API client for one connection. Only the backend talks to Kyorux; the token never reaches the browser. */
-export function createKyoruxClient(t: KyoruxTarget): KyoruxClient {
+export function createKyoruxClient(t: KyoruxTarget, policy: GatewayPolicy): KyoruxClient {
+  const url = policy.parse(t.url);
   const dispatcher = new Agent({
-    connect: { rejectUnauthorized: !t.tlsInsecure, ...(t.caPem ? { ca: t.caPem } : {}) },
+    connect: { lookup: policy.lookup(url), rejectUnauthorized: !t.tlsInsecure, ...(t.caPem ? { ca: t.caPem } : {}) },
     headersTimeout: 10_000, bodyTimeout: 30_000,
   });
-  const base = t.url.replace(/\/+$/, "");
-  const headers = (actor: string, json: boolean): Record<string, string> => ({
-    accept: "application/json",
-    ...(json ? { "content-type": "application/json" } : {}),
-    // Recorded by Kyorux only for tokens flagged "actor".
-    "x-kyorux-actor": actor,
-    ...(t.token ? { "kong-admin-token": t.token } : {}),
-  });
-  const request = async <T>(method: string, path: string, actor: string, body?: unknown): Promise<KyoruxResponse<T>> => {
-    const res = await fetch(base + path, {
-      method, headers: headers(actor, body !== undefined), dispatcher,
+  const base = url.pathname.replace(/\/+$/, "");
+  const endpoint = (path: string) => {
+    const target = new URL(url);
+    const query = path.indexOf("?");
+    target.pathname = base + (query < 0 ? path : path.slice(0, query));
+    target.search = query < 0 ? "" : path.slice(query);
+    return target;
+  };
+  const gatewayFetch = async (method: string, path: string, actor: string, accept: string, body?: unknown) => {
+    const res = await fetch(endpoint(path), {
+      method, dispatcher, redirect: "manual",
+      headers: {
+        accept,
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        // Recorded by Kyorux only for tokens flagged "actor".
+        "x-kyorux-actor": actor,
+        ...(t.token ? { "kong-admin-token": t.token } : {}),
+      },
       body: body === undefined ? null : JSON.stringify(body),
     });
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new KyoruxRedirectError(res.status);
+    }
+    return res;
+  };
+  const request = async <T>(method: string, path: string, actor: string, body?: unknown): Promise<KyoruxResponse<T>> => {
+    const res = await gatewayFetch(method, path, actor, "application/json", body);
     const text = await res.text();
     let parsed: unknown = null;
     try { parsed = text ? JSON.parse(text) : null; } catch { parsed = { message: text.slice(0, 200) }; }
     return { status: res.status, body: parsed as T };
   };
   const text = async (path: string, actor: string, maxBytes: number) => {
-    const res = await fetch(base + path, { method: "GET", headers: { ...headers(actor, false), accept: "text/plain" }, dispatcher });
+    const res = await gatewayFetch("GET", path, actor, "text/plain");
     const chunks: Uint8Array[] = [];
     let size = 0;
     let truncated = false;
@@ -101,7 +124,10 @@ export async function detectMode(client: KyoruxClient, c: Record<string, unknown
   if (c.role === "control_plane") return "control_plane";
   if (c.database !== "off") return "db";
   const tagged = await client.get<{ data: unknown[] }>("/services?tags=managed-by-ingress-controller&size=1", actor)
-    .catch(() => ({ data: [] }));
+    .catch((err) => {
+      if (err instanceof KyoruxRedirectError) throw err;
+      return { data: [] };
+    });
   return tagged.data.length > 0 ? "kic" : "dbless";
 }
 

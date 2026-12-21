@@ -5,10 +5,14 @@ import { audit, type Queryable, type Role } from "../lib/auth.js";
 import type { Connection, Connections } from "../lib/connections.js";
 import { KyoruxError, type KyoruxClient } from "../lib/kyorux.js";
 import { describeCert } from "../lib/certs.js";
-import { adminPath, isEntityKey, resolveRedacted, ENTITIES, nextOffset, PLUGIN_NAME, redactEntity, revealedSecrets, stripSecretDefaults, type Target } from "../lib/entities.js";
+import {
+  adminPath, DEFAULT_ADMIN_PLUGINS, ENTITIES, isEntityKey, maskPluginSnapshot, nextOffset, PLUGIN_NAME,
+  redactEntity, resolveRedacted, restrictedPlugin, revealedSecrets, stripSecretDefaults, type PluginPolicy, type Target,
+} from "../lib/entities.js";
 
 type Deps = {
   db: Db;
+  pluginPolicy: PluginPolicy;
   connections: Connections;
   requireRole: (min: Role) => (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
   requireConnectionRole: Deps["requireRole"];
@@ -46,33 +50,49 @@ const target = (p: Params): Target => ({
   ...(p.parent === undefined || p.pid === undefined ? {} : { parent: { entity: p.parent, id: p.pid } }),
 });
 
+const defaultPolicy = { adminOnly: new Set(DEFAULT_ADMIN_PLUGINS), maskFields: true };
+
 export async function writeEntity(db: Queryable, req: FastifyRequest, connection: Connection, client: KyoruxClient,
-  method: "POST" | "PATCH" | "DELETE", entity: Target, input: Record<string, unknown> | undefined) {
+  method: "POST" | "PATCH" | "DELETE", entity: Target, input: Record<string, unknown> | undefined,
+  policy: PluginPolicy = defaultPolicy) {
   const path = adminPath(entity);
   if (!path) throw new Error("Unknown entity");
   const user = req.session!.user;
   const actor = user.email;
+  const admin = (req.gatewayRole ?? user.role) === "admin";
+  const plugin = entity.entity === "plugins";
+  const snapshot = (value: unknown) => plugin ? maskPluginSnapshot(value, policy) : value;
   const op = method === "POST" ? "created" : method === "PATCH" ? "updated" : "deleted";
   const record = (status: number, before: unknown, after: unknown, id: unknown) =>
     audit(db, user, `entity.${op}`, {
       connection: auditConnection(connection), entity: entity.entity,
       id: typeof id === "string" ? id : entity.id ?? null,
-      ...(entity.parent ? { parent: entity.parent } : {}), status, before, after,
+      ...(entity.parent ? { parent: entity.parent } : {}), status, before: snapshot(before), after: snapshot(after),
     }, req.ip);
   try {
     let before: unknown = null;
-    let stored: unknown;
+    let stored: Record<string, unknown> | undefined;
     if (method !== "POST") {
       const current = await client.request<Record<string, unknown>>("GET", path, actor);
       if (current.status !== 200) return { res: current, after: null, ok: false };
       stored = current.body;
-      before = await redactEntity(client, entity.entity, current.body, actor);
+    }
+    if (plugin && !admin && method !== "DELETE") {
+      const current = method === "PATCH" && restrictedPlugin(policy, stored?.name);
+      const proposed = (method === "POST" || input?.name !== undefined) && restrictedPlugin(policy, input?.name);
+      if (current || proposed) {
+        await record(403, null, null, entity.id);
+        return { res: { status: 403, body: {} as Record<string, unknown> }, after: null, ok: false, denied: true };
+      }
+    }
+    if (stored) {
+      before = await redactEntity(client, entity.entity, stored, actor, policy, admin);
     }
     const body = input === undefined ? undefined : resolveRedacted(input, stored);
     const res = await client.request<Record<string, unknown>>(method, path, actor, body);
     const ok = res.status >= 200 && res.status < 300;
     const after = ok && method !== "DELETE"
-      ? await redactEntity(client, entity.entity, res.body, actor) : null;
+      ? await redactEntity(client, entity.entity, res.body, actor, policy, admin) : null;
     await record(res.status, before, after, res.body?.id ?? (before as { id?: unknown } | null)?.id);
     return { res, after, ok };
   } catch (err) {
@@ -87,7 +107,7 @@ export async function writeEntity(db: Queryable, req: FastifyRequest, connection
  * viewer reads (secrets masked), editor writes; every write is audited with
  * before/after (secrets masked) and the result.
  */
-export function registerEntityRoutes(app: FastifyInstance, { db, connections, requireRole, requireConnectionRole, kyoruxFailure }: Deps): void {
+export function registerEntityRoutes(app: FastifyInstance, { db, pluginPolicy, connections, requireRole, requireConnectionRole, kyoruxFailure }: Deps): void {
   const resolve = async (req: FastifyRequest, reply: FastifyReply) => {
     const conn = ConnParam.safeParse(req.params);
     if (!conn.success) { reply.code(400).send({ message: "Invalid request" }); return null; }
@@ -99,9 +119,14 @@ export function registerEntityRoutes(app: FastifyInstance, { db, connections, re
     return { ...found, path, params, actor: req.session!.user.email };
   };
 
-  /** Kong's own answer for client errors (validation, not found, conflict); anything else is a gateway failure. */
+  /** Keep structured validation errors without returning arbitrary gateway responses. */
   const forward = (req: FastifyRequest, reply: FastifyReply, status: number, body: unknown) => {
-    if (status === 400 || status === 404 || status === 409) return reply.code(status).send(body);
+    if (status === 400 || status === 404 || status === 409) {
+      const error = body as { message?: unknown; fields?: unknown } | null;
+      const plugin = (req.params as Params).entity === "plugins";
+      const message = !plugin && typeof error?.message === "string" ? error.message.slice(0, 512) : "Gateway request rejected";
+      return reply.code(status).send({ message, ...(!plugin && status === 400 && { fields: error?.fields }) });
+    }
     if (status === 403) return reply.code(403).send({ message: "The connection's Admin API token is read-only" });
     if (status === 405) return reply.code(409).send({ message: "This gateway does not accept changes through the Admin API (DB-less)" });
     return kyoruxFailure(req, reply, new KyoruxError(`Kyorux Admin API: HTTP ${status}`, status));
@@ -123,8 +148,10 @@ export function registerEntityRoutes(app: FastifyInstance, { db, connections, re
     try {
       const res = await r.client.request<{ data?: unknown[]; next?: unknown }>("GET", path, r.actor);
       if (res.status !== 200) return forward(req, reply, res.status, res.body);
-      if (!isList) return reply.send(await redactEntity(r.client, r.params.entity, res.body, r.actor));
-      const data = await Promise.all((res.body.data ?? []).map((e) => redactEntity(r.client, r.params.entity, e, r.actor)));
+      const admin = (req.gatewayRole ?? req.session!.user.role) === "admin";
+      const redact = (value: unknown) => redactEntity(r.client, r.params.entity, value, r.actor, pluginPolicy, admin);
+      if (!isList) return reply.send(await redact(res.body));
+      const data = await Promise.all((res.body.data ?? []).map(redact));
       return reply.send({ data, next: nextOffset(res.body.next) });
     } catch (err) {
       return kyoruxFailure(req, reply, err);
@@ -143,7 +170,9 @@ export function registerEntityRoutes(app: FastifyInstance, { db, connections, re
       input = parsed.data;
     }
     try {
-      const { res, after, ok } = await writeEntity(db, req, connection, client, method, target(params), input);
+      const result = await writeEntity(db, req, connection, client, method, target(params), input, pluginPolicy);
+      if ("denied" in result) return reply.code(403).send({ message: "This plugin requires a gateway administrator" });
+      const { res, after, ok } = result;
       if (!ok) return forward(req, reply, res.status, res.body);
       if (method === "DELETE") return reply.code(204).send();
       // A new credential's secret is shown once, to its creator (never audited).
@@ -165,7 +194,7 @@ export function registerEntityRoutes(app: FastifyInstance, { db, connections, re
     try {
       const res = await found.client.request("GET", path, req.session!.user.email);
       if (res.status !== 200) return forward(req, reply, res.status, res.body);
-      return reply.send(stripSecretDefaults(res.body));
+      return reply.send(stripSecretDefaults(res.body, kind === "plugin" && pluginPolicy.maskFields));
     } catch (err) {
       return kyoruxFailure(req, reply, err);
     }

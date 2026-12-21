@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import type { GatewayPolicy } from "./gateway-url.js";
 import type { Db } from "./db.js";
 import { decryptSecret, encryptSecret, type MasterKey } from "./secrets.js";
 import { createKyoruxClient, type KyoruxClient } from "./kyorux.js";
@@ -33,7 +35,7 @@ export class Connections {
   // its client after an edit made on another replica.
   private clients = new Map<string, { version: number; client: KyoruxClient }>();
 
-  constructor(private db: Db, private key: MasterKey) {}
+  constructor(private db: Db, private key: MasterKey, private policy: GatewayPolicy) {}
 
   async list(): Promise<Connection[]> {
     const { rows } = await this.db.query<Row>(`SELECT ${COLS} FROM connections ORDER BY name`);
@@ -46,22 +48,19 @@ export class Connections {
   }
 
   async create(input: ConnectionInput): Promise<Connection> {
+    const url = await this.policy.validate(input.url);
+    const id = randomUUID();
+    const encrypted = input.token ? encryptSecret(this.key, input.token, aad(id)) : null;
     const { rows } = await this.db.query<Row>(
-      `INSERT INTO connections (name, url, env, tls_insecure, ca_pem, read_only)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COLS}`,
-      [input.name, normalizeUrl(input.url), input.env, input.tlsInsecure, input.caPem ?? null, input.readOnly]);
-    const row = rows[0]!;
-    if (input.token) {
-      row.token_enc = encryptSecret(this.key, input.token, aad(row.id));
-      await this.db.query("UPDATE connections SET token_enc = $1 WHERE id = $2", [row.token_enc, row.id]);
-      // updated_at is set by the INSERT; the token write does not change it on purpose (no client exists yet)
-    }
-    return toPublic(row);
+      `INSERT INTO connections (id, name, url, env, tls_insecure, ca_pem, read_only, token_enc)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${COLS}`,
+      [id, input.name, url, input.env, input.tlsInsecure, input.caPem ?? null, input.readOnly, encrypted]);
+    return toPublic(rows[0]!);
   }
 
   async update(id: string, input: ConnectionInput): Promise<Connection | null> {
     const sets = ["name = $2", "url = $3", "env = $4", "tls_insecure = $5", "read_only = $6", "updated_at = now()"];
-    const args: unknown[] = [id, input.name, normalizeUrl(input.url), input.env, input.tlsInsecure, input.readOnly];
+    const args: unknown[] = [id, input.name, await this.policy.validate(input.url), input.env, input.tlsInsecure, input.readOnly];
     if (input.token !== undefined) {
       args.push(input.token ? encryptSecret(this.key, input.token, aad(id)) : null);
       sets.push(`token_enc = $${args.length}`);
@@ -70,7 +69,13 @@ export class Connections {
       args.push(input.caPem || null);
       sets.push(`ca_pem = $${args.length}`);
     }
-    const { rows } = await this.db.query<Row>(`UPDATE connections SET ${sets.join(", ")} WHERE id = $1 RETURNING ${COLS}`, args);
+    // A concurrent edit may have replaced the token and URL since the route checked them.
+    let guard = "";
+    if (input.token === undefined) {
+      args.push(input.url.replace(/\/+$/, ""));
+      guard = ` AND (token_enc IS NULL OR rtrim(url, '/') = $${args.length})`;
+    }
+    const { rows } = await this.db.query<Row>(`UPDATE connections SET ${sets.join(", ")} WHERE id = $1${guard} RETURNING ${COLS}`, args);
     await this.dropClient(id);
     return rows[0] ? toPublic(rows[0]) : null;
   }
@@ -90,15 +95,16 @@ export class Connections {
     if (cached?.version === version) return { connection: toPublic(r), client: cached.client };
     await this.dropClient(id);
     const token = r.token_enc ? decryptSecret(this.key, r.token_enc, aad(r.id)) : null;
-    const client = createKyoruxClient({ url: r.url, token, tlsInsecure: r.tls_insecure, caPem: r.ca_pem });
+    const client = createKyoruxClient({ url: r.url, token, tlsInsecure: r.tls_insecure, caPem: r.ca_pem }, this.policy);
     this.clients.set(id, { version, client });
     return { connection: toPublic(r), client };
   }
 
   /** Stored token, decrypted, for testing an edit that keeps it. Never returned to the browser. */
-  async storedToken(id: string): Promise<string | null> {
+  async storedTarget(id: string) {
     const r = await this.row(id);
-    return r?.token_enc ? decryptSecret(this.key, r.token_enc, aad(r.id)) : null;
+    if (!r) return null;
+    return { url: r.url, token: r.token_enc ? decryptSecret(this.key, r.token_enc, aad(r.id)) : null };
   }
 
   /** First connection from the environment, only when there are none yet (like the first admin). */
@@ -128,4 +134,3 @@ export class Connections {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const normalizeUrl = (u: string) => u.replace(/\/+$/, "");

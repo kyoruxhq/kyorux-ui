@@ -1,5 +1,24 @@
+import { GatewayPolicy, GatewayUrl } from "./lib/gateway-url.js";
+import { DEFAULT_ADMIN_PLUGINS, PLUGIN_NAME, type PluginPolicy } from "./lib/entities.js";
 import { z } from "zod";
 import { parseMasterKey, type MasterKey } from "./lib/secrets.js";
+
+const ProxyAddress = z.union([z.ipv4(), z.ipv6(), z.cidrv4(), z.cidrv6()]).refine((s) => !s.endsWith("/0"));
+
+function trustProxy(value: string) {
+  if (!value || value === "false" || value === "0") return false;
+  if (value === "true") return true;
+  // Fastify requires a callback for fixed-length proxy chains.
+  if (/^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))) {
+    const hops = Number(value);
+    return (_address: string, hop: number) => hop < hops;
+  }
+  const addresses = value.split(",").map((s) => s.trim());
+  if (!addresses.every((s) => ProxyAddress.safeParse(s).success)) {
+    throw new Error("Invalid KYUI_TRUST_PROXY: expected true, false, a hop count or comma-separated IP addresses or CIDRs");
+  }
+  return addresses;
+}
 
 // Every secret comes from the environment; nothing is hardcoded or generated
 // at startup (sessions must survive restarts and work across replicas).
@@ -8,6 +27,8 @@ const Env = z.object({
   KYUI_HOST: z.string().default("0.0.0.0"),
   KYUI_DATABASE_URL: z.string().min(1, "KYUI_DATABASE_URL is required"),
   KYUI_COOKIE_SECURE: z.enum(["true", "false"]).default("true"),
+  KYUI_TRUST_PROXY: z.string().trim().default("false"),
+  KYUI_LOGIN_LOCKOUT: z.enum(["true", "false"]).default("true"),
   KYUI_SESSION_IDLE_MINUTES: z.coerce.number().int().min(5).max(24 * 60).default(30),
   KYUI_OIDC_SESSION_MAX_MINUTES: z.coerce.number().int().min(1).max(30).default(30),
   KYUI_SESSION_MAX_HOURS: z.coerce.number().int().min(1).max(7 * 24).default(12),
@@ -19,7 +40,15 @@ const Env = z.object({
   // First Kyorux connection, only used when there are no connections yet.
   KYUI_KYORUX_NAME: z.string().default("default"),
   KYUI_KYORUX_ENV: z.string().regex(/^[a-z0-9-]{1,16}$/).default("play"),
-  KYUI_KYORUX_URL: z.url("KYUI_KYORUX_URL must be a URL").optional(),
+  KYUI_KYORUX_URL: GatewayUrl.optional(),
+  KYUI_ALLOWED_GATEWAY_ORIGINS: z.string().optional(),
+  KYUI_ALLOWED_GATEWAY_CIDRS: z.string().optional(),
+  KYUI_ADMIN_ONLY_PLUGINS: z.string().default(DEFAULT_ADMIN_PLUGINS.join(","))
+    .transform((s) => s === "" ? [] : s.split(",").map((name) => name.trim().toLowerCase()))
+    .pipe(z.array(z.string().regex(PLUGIN_NAME))),
+  KYUI_MASK_PLUGIN_FIELDS: z.enum(["true", "false"]).default("true"),
+  KYUI_ACCOUNT_FAILURE_LIMIT: z.string().regex(/^\d+$/).default("10").transform(Number).pipe(z.int().max(1000)),
+  KYUI_MFA_REQUIRE_PASSWORD: z.enum(["true", "false"]).default("true"),
   KYUI_KYORUX_TOKEN: z.string().min(1).optional(),
   KYUI_KYORUX_TLS_INSECURE: z.enum(["true", "false"]).default("false"),
   KYUI_STATIC_DIR: z.string().optional(),
@@ -81,11 +110,17 @@ export type Config = {
   host: string;
   databaseUrl: string;
   cookieSecure: boolean;
+  trustProxy: ReturnType<typeof trustProxy>;
+  loginLockout: boolean;
   sessionIdleMs: number;
   sessionMaxMs: number;
   oidcSessionMaxMs: number;
   bootstrapAdmin: { email: string; password: string } | null;
   masterKey: MasterKey;
+  gatewayPolicy: GatewayPolicy;
+  pluginPolicy: PluginPolicy;
+  accountFailureLimit: number;
+  mfaRequirePassword: boolean;
   bootstrapConnection: { name: string; env: string; url: string; token: string | null; tlsInsecure: boolean } | null;
   staticDir: string | null;
   oidc?: OidcConfig | null;
@@ -102,11 +137,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (Boolean(e.KYUI_BOOTSTRAP_ADMIN_EMAIL) !== Boolean(e.KYUI_BOOTSTRAP_ADMIN_PASSWORD)) {
     throw new Error("invalid configuration: set both KYUI_BOOTSTRAP_ADMIN_EMAIL and KYUI_BOOTSTRAP_ADMIN_PASSWORD, or neither");
   }
+  const gatewayPolicy = new GatewayPolicy(e.KYUI_ALLOWED_GATEWAY_ORIGINS, e.KYUI_ALLOWED_GATEWAY_CIDRS);
+  if (e.KYUI_KYORUX_URL) gatewayPolicy.parse(e.KYUI_KYORUX_URL);
   return {
+    gatewayPolicy,
+    pluginPolicy: { adminOnly: new Set(e.KYUI_ADMIN_ONLY_PLUGINS), maskFields: e.KYUI_MASK_PLUGIN_FIELDS === "true" },
+    accountFailureLimit: e.KYUI_ACCOUNT_FAILURE_LIMIT,
+    mfaRequirePassword: e.KYUI_MFA_REQUIRE_PASSWORD === "true",
     port: e.KYUI_PORT,
     host: e.KYUI_HOST,
     databaseUrl: e.KYUI_DATABASE_URL,
     cookieSecure: e.KYUI_COOKIE_SECURE === "true",
+    trustProxy: trustProxy(e.KYUI_TRUST_PROXY),
+    loginLockout: e.KYUI_LOGIN_LOCKOUT === "true",
     sessionIdleMs: e.KYUI_SESSION_IDLE_MINUTES * 60_000,
     oidcSessionMaxMs: e.KYUI_OIDC_SESSION_MAX_MINUTES * 60_000,
     sessionMaxMs: e.KYUI_SESSION_MAX_HOURS * 3_600_000,

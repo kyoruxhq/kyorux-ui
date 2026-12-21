@@ -38,7 +38,7 @@ const secrets: string[] = [];
 
 async function replica(pool = db, settings = config) {
   const app = await buildApp({
-    config: settings, db: pool, connections: new Connections(pool, settings.masterKey),
+    config: settings, db: pool, connections: new Connections(pool, settings.masterKey, settings.gatewayPolicy),
     logStream: { write: (line) => { logs.push(line); } },
   });
   apps.push(app);
@@ -153,6 +153,14 @@ describe("enterprise OIDC sign-in", () => {
     const local = await replica(db, loadConfig(env));
     expect((await local.inject("/api/auth/options")).json()).toEqual({ oidcEnabled: false });
     expect((await local.inject("/api/auth/oidc/start")).statusCode).toBe(404);
+  });
+
+  it("checks account lockout before starting a federated session", async () => {
+    const app = await replica();
+    const attempt = await start(app);
+    await otherDb.query("UPDATE users SET locked_until = now() + interval '1 minute' WHERE id = $1", [linked.id]);
+    denied(await complete(app, attempt));
+    expect((await db.query("SELECT 1 FROM sessions")).rowCount).toBe(0);
   });
 
   it("connects two replicas, preserves the local role and correlates a redacted audit", async () => {
@@ -272,6 +280,28 @@ describe("enterprise OIDC sign-in", () => {
     expect(rows.map((row) => row.detail.reason)).toEqual(["invalid_provider_response", "invalid_transaction"]);
     const sink = logs.join("") + JSON.stringify(rows);
     for (const value of [providerError, attempt.state, "error_description"]) expect(sink).not.toContain(value);
+  });
+
+  it("shares the account lockout between local and OIDC challenges", async () => {
+    const settings = { ...config, accountFailureLimit: 1 };
+    const first = await replica(db, settings);
+    const second = await replica(otherDb, settings);
+    const secret = generateTotpSecret();
+    await db.query("UPDATE users SET totp_enabled_at = now(), totp_secret_enc = $2 WHERE id = $1",
+      [linked.id, encryptSecret(config.masterKey, secret, totpAad(linked.id))]);
+    const local = await first.inject({ method: "POST", url: "/api/auth/login",
+      payload: { email: linked.email, password: "test-member-password" } });
+    const response = await complete(second, await start(first));
+    expect(response.headers.location).toBe("/?sso=mfa");
+    const challenge = response.cookies.find((cookie) => cookie.name === mfaCookie)!;
+    const url = "/api/auth/mfa";
+    const failed = await first.inject({ method: "POST", url, payload: { challengeToken: local.json().challengeToken, code: "bad" } });
+    expect(failed.statusCode).toBe(401);
+    const code = totpAtStep(decodeBase32(secret), Math.floor(Date.now() / 30_000));
+    const denied = await second.inject({ method: "POST", url, cookies: { [mfaCookie]: challenge.value }, payload: { code } });
+    expect(denied.statusCode).toBe(401);
+    expect((await complete(second, await start(first))).headers.location).toBe("/?sso=failed");
+    expect((await db.query("SELECT * FROM sessions")).rowCount).toBe(0);
   });
 
   it("preserves enrolled local MFA and password sign-in for the recovery administrator", async () => {

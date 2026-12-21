@@ -28,6 +28,8 @@ const DUMMY_HASH = await argon2.hash("kyui-dummy-password", { type: argon2.argon
 
 export type AuthUser = User & {
   password_hash: string;
+  failed_logins: number;
+  login_locked: boolean;
   sessions_revoked_at: string | null;
   totp_secret_enc: string | null;
   totp_enabled_at: Date | null;
@@ -38,19 +40,42 @@ export function publicUser({ id, email, role }: User): User {
   return { id, email, role };
 }
 
-export async function verifyLogin(db: Db, email: string, password: string): Promise<Pick<AuthUser, keyof User | "password_hash" | "sessions_revoked_at"> | null> {
-  const { rows } = await db.query<Pick<AuthUser, keyof User | "password_hash" | "sessions_revoked_at">>(
-    "SELECT id, email, role, password_hash, sessions_revoked_at::text FROM users WHERE email = $1", [email.toLowerCase()]);
-  const row = rows[0];
-  const ok = await argon2.verify(row?.password_hash ?? DUMMY_HASH, password);
-  return row && ok ? row : null;
+export async function checkLoginPassword(db: Db, email: string, password: string) {
+  const { rows } = await db.query<Pick<AuthUser, "id" | "password_hash" | "sessions_revoked_at">>(
+    "SELECT id, password_hash, sessions_revoked_at::text FROM users WHERE email = $1", [email.toLowerCase()]);
+  const account = rows[0];
+  const passwordMatches = await argon2.verify(account?.password_hash ?? DUMMY_HASH, password);
+  return { account, passwordMatches };
 }
 
-export async function lockUser(tx: Transaction, id: string): Promise<AuthUser | undefined> {
+// The caller holds the user row lock.
+export async function checkFactor(tx: Transaction, user: AuthUser, limit: number, verify: () => boolean | Promise<boolean>) {
+  if (limit && user.login_locked) return false;
+  if (await verify()) return true;
+  if (limit) await recordLoginFailure(tx, user, limit);
+  return false;
+}
+
+export async function checkPassword(tx: Transaction, user: AuthUser, password: string, limit: number) {
+  return checkFactor(tx, user, limit, () => argon2.verify(user.password_hash, password));
+}
+
+export async function lockUser(tx: Transaction, id: string | null): Promise<AuthUser | undefined> {
   const { rows } = await tx.query<AuthUser>(
-    "SELECT id, email, role, password_hash, sessions_revoked_at::text, totp_secret_enc, totp_enabled_at, totp_last_step FROM users WHERE id = $1 FOR UPDATE",
+    `SELECT id, email, role, password_hash, sessions_revoked_at::text, totp_secret_enc, totp_enabled_at, totp_last_step,
+       CASE WHEN last_failed_login_at > clock_timestamp() - interval '30 minutes' THEN failed_logins ELSE 0 END AS failed_logins,
+       (locked_until > clock_timestamp()) IS TRUE AS login_locked
+     FROM users WHERE id = $1 FOR UPDATE`,
     [id]);
   return rows[0];
+}
+
+// Call under the user lock. A null ID keeps the same round trip without updating any account.
+export async function recordLoginFailure(tx: Transaction, user: AuthUser | undefined, limit: number) {
+  const failures = (user?.failed_logins ?? 0) + 1;
+  const seconds = failures < limit ? null : Math.min(900, 30 * 2 ** (failures - limit));
+  await tx.query(`UPDATE users SET failed_logins = $2, last_failed_login_at = statement_timestamp(),
+    locked_until = statement_timestamp() + $3 * interval '1 second' WHERE id = $1`, [user?.id ?? null, failures, seconds]);
 }
 
 // Check again after locking the account in a mutation, in case another
@@ -130,6 +155,9 @@ export async function revokeUserSessions(
   context: { actor: User; requestId: string; ip: string }, exceptCookie?: string,
 ): Promise<number> {
   await tx.query("UPDATE users SET sessions_revoked_at = clock_timestamp() WHERE id = $1", [target.id]);
+  if (reason === "password_reset" || reason === "password_changed" || reason === "mfa_reset") {
+    await tx.query("UPDATE users SET failed_logins = 0, last_failed_login_at = NULL, locked_until = NULL WHERE id = $1", [target.id]);
+  }
   await tx.query("DELETE FROM mfa_challenges WHERE user_id = $1", [target.id]);
   const { rowCount } = await tx.query(`
     WITH revoked AS (

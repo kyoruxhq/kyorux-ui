@@ -74,6 +74,45 @@ storage (the stored Admin API tokens cannot be read without it), and point
 the [gateway OpenID Connect guide](https://kyorux.com/docs/guides/oidc/) for
 sign-in with an identity provider.
 
+## Reverse proxies and sign-in limits
+
+KyUI now trusts **no proxies by default**. Rate limits and audit records use
+the socket peer unless you configure `KYUI_TRUST_PROXY` on every replica.
+Behind a reverse proxy, the default groups all clients of that proxy together.
+
+- Prefer a comma-separated list of proxy IP addresses or CIDRs, for example
+  `192.0.2.10,2001:db8:1::/64`. KyUI walks from the socket peer through
+  `X-Forwarded-For` from right to left and stops at the first untrusted address.
+- For a fixed chain, use a hop count such as `1` for one proxy. Only use this
+  when every request crosses exactly that many trusted proxies and clients
+  cannot connect directly. Have the edge proxy replace incoming forwarding
+  headers and each subsequent proxy append its peer address.
+- Unset, empty, `false` and `0` use the socket peer. The legacy `true` setting
+  trusts the entire chain. Use it only when the edge controls every forwarded
+  value and the proxy is the only way to reach KyUI.
+
+For **Compose**, put `KYUI_TRUST_PROXY=192.0.2.10` in `.env` and recreate
+the KyUI service. For **Helm**, configure the chart's container environment
+so the rendered KyUI Deployment includes the following entry. Substitute the
+actual ingress addresses seen by the KyUI pods.
+
+```yaml
+env:
+  - name: KYUI_TRUST_PROXY
+    value: "192.0.2.10,2001:db8:1::/64"
+```
+
+In addition to per-IP limits, PostgreSQL tracks failed passwords and invalid
+MFA codes across challenges and replicas. By default, ten failures lock new
+sign-ins, including SSO, and password and MFA confirmation checks for 30
+seconds. Each subsequent failure after expiry doubles
+the delay up to 15 minutes. Requests during a lock leave its deadline unchanged.
+The count resets after 30 minutes without a counted failure, a completed
+sign-in, a password change or an administrator's password or MFA reset.
+Existing sessions remain active during lockout. Set `KYUI_ACCOUNT_FAILURE_LIMIT`
+to change the threshold. Set it to `0` or set `KYUI_LOGIN_LOCKOUT=false` on
+all replicas to use only the IP and challenge limits.
+
 ## Develop
 
 - Node.js 26 LTS (`.nvmrc`), npm workspaces: `server/` (Fastify 5 +
@@ -86,8 +125,13 @@ sign-in with an identity provider.
 ## Security notes
 
 - The browser never talks to the Kyorux Admin API; the Admin API token lives only in the backend.
+- Configure the final Admin API URL in Connections or `KYUI_KYORUX_URL` for initial setup. KyUI rejects HTTP 3xx responses for gateway requests, including metrics.
 - No secrets in code or images: database URL, bootstrap admin and Kyorux token come from the environment.
 - Sessions live in PostgreSQL (only their SHA-256), so they survive restarts and work across replicas.
+
+See [gateway connections and account controls](docs/compatibility.md#gateway-connections-and-account-controls)
+for destination allowlists, sign-in limits, MFA password checks, admin-only
+plugins, secret masking and upgrade settings.
 
 ## Enterprise sign-in with OIDC
 

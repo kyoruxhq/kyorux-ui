@@ -168,6 +168,19 @@ describe("parsePluginSchema", () => {
     }
   });
 
+  it("keeps unchanged masked lists, selections and numeric settings on edit", () => {
+    const config: Field[] = [
+      { name: "key_names", kind: "list", element: "string", required: true },
+      { name: "auth_modes", kind: "multi", required: true },
+      { name: "token_ttl", kind: "integer", required: true },
+    ];
+    const current = { key_names: REDACTED, auth_modes: REDACTED, token_ttl: REDACTED };
+    const values = initialValues(config, current);
+    expect(validate(config, values, current)).toEqual({});
+    expect(buildBody(config, values, current)).toEqual({});
+    expect(buildBody(config, { ...values, key_names: "custom" }, current)).toEqual({ key_names: ["custom"] });
+  });
+
   it("sends only the changed config fields on edit and keeps masked secrets", () => {
     const { config } = parsePluginSchema(load("plugin-session"));
     const current = { secret: REDACTED, cookie_name: "session", rolling_timeout: 3600 };

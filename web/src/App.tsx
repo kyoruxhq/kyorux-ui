@@ -141,8 +141,8 @@ export function App() {
         <main className="content">
           {page === "connections" && <ConnectionsPage isAdmin={canAdminister} />}
           {page === "audit" && canAdminister && <AuditPage />}
-          {page === "users" && canAdminister && <UsersPage self={user} canRevokeSessions={me.data.canRevokeSessions === true} />}
-          {page === "account" && <MyAccount email={user.email} mfaEnabled={me.data.mfaEnabled} canChangePassword={me.data.canChangePassword}
+          {page === "users" && canAdminister && <UsersPage self={user} mfaRequirePassword={me.data.mfaRequirePassword} canRevokeSessions={me.data.canRevokeSessions === true} />}
+          {page === "account" && <MyAccount email={user.email} mfaRequirePassword={me.data.mfaRequirePassword} mfaEnabled={me.data.mfaEnabled} canChangePassword={me.data.canChangePassword}
             onMfaChange={(mfaEnabled) => qc.setQueryData<Me>(["me"], (current) => current && { ...current, mfaEnabled })} />}
           {page === "services" && (current
             ? <ServicesPage key={current.id} conn={current} canWrite={canWrite} />
