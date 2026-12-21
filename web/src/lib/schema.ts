@@ -107,10 +107,11 @@ const INTEGER = /^-?\d+$/;
 const NUMBER = /^-?\d+(\.\d+)?$/;
 
 /** Client-side checks; Kong validates again and its field errors are shown too. */
-export function validate(fields: Field[], values: FormValues): Record<string, string> {
+export function validate(fields: Field[], values: FormValues, current?: Entity): Record<string, string> {
   const errors: Record<string, string> = {};
   for (const f of fields) {
     const v = values[f.name];
+    if (unchangedMask(f, v, current)) continue;
     const empty = v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
     if (empty) {
       if (f.required && f.default === undefined && f.kind !== "boolean") errors[f.name] = "Required";
@@ -154,7 +155,8 @@ function fromForm(f: Field, v: FormValue | undefined): unknown {
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-const isMasked = (v: unknown) => v === REDACTED;
+const unchangedMask = (f: Field, value: FormValue | undefined, current?: Entity) =>
+  current?.[f.name] === REDACTED && same(value, toForm(f, REDACTED));
 
 /**
  * Request body. On create: every non-empty field that differs from the
@@ -165,6 +167,7 @@ const isMasked = (v: unknown) => v === REDACTED;
 export function buildBody(fields: Field[], values: FormValues, current?: Entity): Entity {
   const body: Entity = {};
   for (const f of fields) {
+    if (unchangedMask(f, values[f.name], current)) continue;
     const next = fromForm(f, values[f.name]);
     if (!current) {
       // Kong applies defaults itself, and some fields must stay unset unless
@@ -175,7 +178,6 @@ export function buildBody(fields: Field[], values: FormValues, current?: Entity)
       continue;
     }
     const before = valueOf(f, current);
-    if (isMasked(before) && (values[f.name] === REDACTED || values[f.name] === toForm(f, before))) continue;
     const beforeEmpty = before === undefined || before === null || (Array.isArray(before) && before.length === 0);
     if (next === undefined) {
       if (!beforeEmpty && f.kind !== "boolean") body[f.name] = null;

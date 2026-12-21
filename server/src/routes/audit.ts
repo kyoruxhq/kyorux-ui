@@ -1,10 +1,12 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Db } from "../lib/db.js";
+import { maskPluginSnapshot, type PluginPolicy } from "../lib/entities.js";
 import type { Role } from "../lib/auth.js";
 
 type Deps = {
   db: Db;
+  pluginPolicy: PluginPolicy;
   requireRole: (min: Role) => (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 };
 
@@ -27,7 +29,7 @@ type Row = { id: string; ts: Date; user_email: string | null; action: string; de
  * connection, with before/after (secrets were masked when written). Admins
  * only: it holds every user's activity and client IPs.
  */
-export function registerAuditRoutes(app: FastifyInstance, { db, requireRole }: Deps): void {
+export function registerAuditRoutes(app: FastifyInstance, { db, pluginPolicy, requireRole }: Deps): void {
   const admin = { preHandler: requireRole("admin") };
 
   app.get("/api/audit", admin, async (req, reply) => {
@@ -53,6 +55,11 @@ export function registerAuditRoutes(app: FastifyInstance, { db, requireRole }: D
       ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT $${args.length}`;
     const rows = (await db.query<Row>(sql, args)).rows;
     const page = rows.slice(0, size);
+    for (const { detail } of page) {
+      if (detail.entity !== "plugins") continue;
+      detail.before = maskPluginSnapshot(detail.before, pluginPolicy);
+      detail.after = maskPluginSnapshot(detail.after, pluginPolicy);
+    }
     return reply.send({
       data: page.map((r) => ({ id: r.id, ts: r.ts.toISOString(), user: r.user_email, action: r.action, ip: r.client_ip, detail: r.detail })),
       next: rows.length > size ? page[page.length - 1]!.id : null,

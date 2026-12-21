@@ -4,8 +4,8 @@ import { OneTimeSecrets } from "../components/OneTimeSecrets";
 import { api } from "../lib/api";
 import { totpUri } from "../lib/mfa";
 
-export function MyAccount({ email, mfaEnabled, canChangePassword, onMfaChange }: {
-  email: string; mfaEnabled: boolean; canChangePassword: boolean; onMfaChange: (enabled: boolean) => void;
+export function MyAccount({ email, mfaRequirePassword, mfaEnabled, canChangePassword, onMfaChange }: {
+  email: string; mfaRequirePassword: boolean; mfaEnabled: boolean; canChangePassword: boolean; onMfaChange: (enabled: boolean) => void;
 }) {
   const [secret, setSecret] = useState<string | null>(null);
   const [codes, setCodes] = useState<string[] | null>(null);
@@ -40,12 +40,21 @@ export function MyAccount({ email, mfaEnabled, canChangePassword, onMfaChange }:
     });
   }
 
+  function setupMfa(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const data = new FormData(e.currentTarget);
+    void run(async () => {
+      const setup = await api<{ secret: string }>("/api/me/mfa/setup", { method: "POST", body: Object.fromEntries(data) });
+      setSecret(setup.secret);
+    });
+  }
+
   function confirmMfa(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const data = new FormData(e.currentTarget);
     void run(async () => {
       const result = await api<{ recoveryCodes: string[] }>("/api/me/mfa/confirm", {
-        method: "POST", body: { code: data.get("code") },
+        method: "POST", body: Object.fromEntries(data),
       });
       setSecret(null);
       setCodes(result.recoveryCodes);
@@ -65,6 +74,9 @@ export function MyAccount({ email, mfaEnabled, canChangePassword, onMfaChange }:
       setNotice("Multi-factor authentication disabled.");
     });
   }
+
+  const mfaPassword = mfaRequirePassword &&
+    <label>Current KyUI password<input name="currentPassword" type="password" autoComplete="current-password" required maxLength={1024} /></label>;
 
   return (
     <>
@@ -92,7 +104,7 @@ export function MyAccount({ email, mfaEnabled, canChangePassword, onMfaChange }:
             <div className="form-actions"><button className="btn-secondary" disabled={busy}>Disable MFA</button></div>
           </form>
         ) : secret ? (
-          <form aria-label="Confirm MFA setup" onSubmit={confirmMfa}>
+          <form key="confirm" aria-label="Confirm MFA setup" onSubmit={confirmMfa}>
             <p>Scan the QR code in your authenticator app, then enter the six-digit code it shows.</p>
             <QRCodeSVG className="mfa-qr" title="Authenticator setup QR code" value={setupUri} size={224} level="M" marginSize={4} />
             <details className="advanced">
@@ -100,6 +112,7 @@ export function MyAccount({ email, mfaEnabled, canChangePassword, onMfaChange }:
               <label>Setup secret<input className="mono" value={secret} readOnly /></label>
               <label>Setup URI<input className="mono" value={setupUri} readOnly /></label>
             </details>
+            {mfaPassword}
             <label>Authentication code<input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" required /></label>
             <div className="form-actions row">
               <button className="btn-primary" disabled={busy}>Confirm setup</button>
@@ -107,10 +120,10 @@ export function MyAccount({ email, mfaEnabled, canChangePassword, onMfaChange }:
             </div>
           </form>
         ) : (
-          <button className="btn-primary" disabled={busy} onClick={() => void run(async () => {
-            const setup = await api<{ secret: string }>("/api/me/mfa/setup", { method: "POST" });
-            setSecret(setup.secret);
-          })}>Set up MFA</button>
+          <form key="setup" aria-label="Set up MFA" onSubmit={setupMfa}>
+            {mfaPassword}
+            <div className="form-actions"><button className="btn-primary" disabled={busy}>Set up MFA</button></div>
+          </form>
         )}
       </section>
     </>

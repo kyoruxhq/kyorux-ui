@@ -65,69 +65,79 @@ export function adminPath(t: Target): string | null {
   return `/${t.parent.entity}/${encodeURIComponent(t.parent.id)}/${segment}${tail}`;
 }
 
-// ---- Secrets in plugin configurations, from the plugin schema ("encrypted" fields).
+export const DEFAULT_ADMIN_PLUGINS = [
+  "pre-function", "post-function", "serverless-functions", "aws-lambda", "azure-functions",
+  "file-log", "http-log", "tcp-log", "udp-log", "syslog", "loggly",
+];
+export type PluginPolicy = { adminOnly: ReadonlySet<string>; maskFields: boolean };
 
-type SchemaField = { type?: string; encrypted?: boolean; fields?: SchemaFields; elements?: SchemaField };
-type SchemaFields = Record<string, SchemaField>[];
-/** A secret-path tree: true = secret, object = record with secrets below. */
-type SecretTree = { [k: string]: true | SecretTree };
-
-function secretTree(fields: SchemaFields | undefined): SecretTree | null {
-  const tree: SecretTree = {};
-  for (const entry of fields ?? []) {
-    for (const [name, f] of Object.entries(entry)) {
-      if (f.encrypted) { tree[name] = true; continue; }
-      const nested = f.type === "record" ? secretTree(f.fields)
-        : f.type === "array" || f.type === "set" ? (f.elements?.type === "record" ? secretTree(f.elements.fields) : null)
-        : null;
-      if (nested) tree[name] = nested;
-    }
-  }
-  return Object.keys(tree).length ? tree : null;
+export function restrictedPlugin(policy: PluginPolicy, name: unknown) {
+  return typeof name !== "string" || !PLUGIN_NAME.test(name) || policy.adminOnly.has(name);
 }
 
-function redactTree(value: unknown, tree: SecretTree): unknown {
-  if (Array.isArray(value)) return value.map((v) => redactTree(v, tree));
-  if (!value || typeof value !== "object") return value;
-  const out: Record<string, unknown> = { ...(value as Record<string, unknown>) };
-  for (const [k, sub] of Object.entries(tree)) {
-    if (!(k in out) || out[k] === null || out[k] === undefined) continue;
-    out[k] = sub === true ? REDACTED : redactTree(out[k], sub);
-  }
-  return out;
+type SchemaField = {
+  encrypted?: boolean; referenceable?: boolean; fields?: Record<string, SchemaField>[];
+  elements?: SchemaField; values?: SchemaField;
+};
+
+const SENSITIVE = /password|passwd|passphrase|pwd|secret|token|key|credential|private|auth|bearer|headers|query[_-]?string|custom_fields_by_lua/i;
+
+function sensitive(name: string, value: unknown) {
+  // Boolean switches and public OIDC method choices drive the schema form.
+  if (typeof value === "boolean") return false;
+  if (name === "max_token_size" && typeof value === "number" && Number.isSafeInteger(value)) return false;
+  if (name === "unauth_redirect_methods" && Array.isArray(value) && value.every(method =>
+    ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(method))) return false;
+  if (name === "auth_methods" && Array.isArray(value) && value.every(method =>
+    ["bearer", "session", "authorization_code", "introspection"].includes(method))) return false;
+  if (name === "client_auth_method" && typeof value === "string" &&
+      ["none", "client_secret_basic", "client_secret_post", "private_key_jwt"].includes(value)) return false;
+  return SENSITIVE.test(name);
+}
+
+function maskField(name: string, value: unknown, field: SchemaField | undefined, maskFields: boolean): unknown {
+  if (value == null) return value;
+  if (field?.encrypted || (maskFields && (field?.referenceable || sensitive(name, value)))) return REDACTED;
+  if (Array.isArray(value)) return value.map((v) => maskField("", v, field?.elements, maskFields));
+  if (typeof value !== "object") return value;
+  const fields = Object.fromEntries((field?.fields ?? []).flatMap((entry) => Object.entries(entry)));
+  return Object.fromEntries(Object.entries(value).map(([k, v]) =>
+    [k, maskField(k, v, Object.hasOwn(fields, k) ? fields[k] : field?.values, maskFields)]));
 }
 
 const SCHEMA_TTL_MS = 60_000;
-const pluginSchemas = new WeakMap<KyoruxClient, Map<string, { at: number; tree: SecretTree | null }>>();
+const pluginSchemas = new WeakMap<KyoruxClient, Map<string, { at: number; schema: SchemaField }>>();
 
-/** Secret fields of a plugin's configuration; null when it has none. Throws when the schema cannot be read. */
-async function pluginSecrets(client: KyoruxClient, name: string, actor: string): Promise<SecretTree | null> {
+async function pluginSchema(client: KyoruxClient, name: string, actor: string) {
   let cache = pluginSchemas.get(client);
   if (!cache) { cache = new Map(); pluginSchemas.set(client, cache); }
   const hit = cache.get(name);
-  if (hit && Date.now() - hit.at < SCHEMA_TTL_MS) return hit.tree;
-  const schema = await client.get<{ fields?: SchemaFields }>(`/schemas/plugins/${encodeURIComponent(name)}`, actor);
-  const tree = secretTree(schema.fields);
-  cache.set(name, { at: Date.now(), tree });
-  return tree;
+  if (hit && Date.now() - hit.at < SCHEMA_TTL_MS) return hit.schema;
+  const schema = await client.get<SchemaField>(`/schemas/plugins/${encodeURIComponent(name)}`, actor);
+  if (!Array.isArray(schema.fields) || !schema.fields.some((entry) => entry.config)) throw new Error("Missing plugin schema");
+  cache.set(name, { at: Date.now(), schema });
+  return schema;
 }
 
-/**
- * Copy of an entity with its secrets replaced by REDACTED. For plugins the
- * secret fields come from the plugin schema; when it cannot be read the whole
- * configuration is redacted (fail closed).
- */
-export async function redactEntity(client: KyoruxClient, entity: string, value: unknown, actor: string): Promise<unknown> {
+// Apply the current name rules to historical audit snapshots too.
+export function maskPluginSnapshot(value: unknown, policy: PluginPolicy) {
+  if (!value || typeof value !== "object" || !("config" in value) || value.config == null) return value;
+  const hide = !("name" in value) || restrictedPlugin(policy, value.name) || typeof value.config !== "object";
+  return { ...value, config: hide ? REDACTED : maskField("config", value.config, undefined, policy.maskFields) };
+}
+
+export async function redactEntity(client: KyoruxClient, entity: string, value: unknown, actor: string,
+  policy: PluginPolicy, admin: boolean): Promise<unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   const out: Record<string, unknown> = { ...(value as Record<string, unknown>) };
   for (const field of ENTITIES[entity]?.secrets ?? []) {
     if (out[field] !== null && out[field] !== undefined) out[field] = REDACTED;
   }
-  if (entity === "plugins" && typeof out.name === "string" && out.config && typeof out.config === "object") {
+  if (entity === "plugins" && out.config != null) {
+    if (typeof out.name !== "string" || !PLUGIN_NAME.test(out.name) || typeof out.config !== "object"
+        || (!admin && policy.adminOnly.has(out.name))) return { ...out, config: REDACTED };
     try {
-      // The plugin schema describes the whole plugin entity ("config" is one of its fields).
-      const tree = PLUGIN_NAME.test(out.name) ? await pluginSecrets(client, out.name, actor) : null;
-      if (tree) return redactTree(out, tree);
+      return maskField("", out, await pluginSchema(client, out.name, actor), policy.maskFields);
     } catch {
       out.config = REDACTED;
     }
@@ -168,19 +178,18 @@ export function revealedSecrets(entity: string, value: unknown): Record<string, 
     .map((f) => [f, v[f]]));
 }
 
-/**
- * Copy of an entity or plugin schema without the default of any field marked
- * `encrypted`: some defaults are secrets generated by the gateway (the session
- * plugin's `secret`), and schemas are served to every viewer.
- */
-export function stripSecretDefaults(schema: unknown): unknown {
-  if (Array.isArray(schema)) return schema.map(stripSecretDefaults);
+/** Schema defaults can contain values generated by the gateway. */
+export function stripSecretDefaults(schema: unknown, maskFields = false, name = ""): unknown {
+  if (Array.isArray(schema)) return schema.map((v) => stripSecretDefaults(v, maskFields));
   if (!schema || typeof schema !== "object") return schema;
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(schema as Record<string, unknown>)) {
-    out[k] = stripSecretDefaults(v);
+  for (const [k, v] of Object.entries(schema)) {
+    out[k] = stripSecretDefaults(v, maskFields, k);
   }
-  if (out.encrypted === true) delete out.default;
+  if ("default" in out) {
+    const masked = maskField(name, out.default, schema as SchemaField, maskFields);
+    if (JSON.stringify(masked) !== JSON.stringify(out.default)) delete out.default;
+  }
   return out;
 }
 

@@ -2,10 +2,10 @@ import { randomBytes } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Config } from "../config.js";
-import { audit, revokeUserSessions, hashPassword, lockUser, lockUserAdministration, sessionIsActive, type AuthUser, type User } from "../lib/auth.js";
+import { audit, checkPassword, revokeUserSessions, hashPassword, lockUser, lockUserAdministration, sessionIsActive, type AuthUser, type User } from "../lib/auth.js";
 import { inTransaction, type Db, type Transaction } from "../lib/db.js";
 import { clearMfa } from "../lib/mfa.js";
-import { EmptyBody, NewPassword, SESSION_COOKIE, type RequireRole } from "./auth.js";
+import { CurrentPassword, EmptyBody, NewPassword, SESSION_COOKIE, type RequireRole } from "./auth.js";
 
 const Role = z.enum(["viewer", "editor", "admin"]);
 const Id = z.strictObject({ id: z.uuid() });
@@ -124,10 +124,17 @@ export function registerUserRoutes(app: FastifyInstance, db: Db, config: Config,
     });
   });
 
+  const ResetMfa = config.mfaRequirePassword ? CurrentPassword : CurrentPassword.partial().default({});
   app.post("/api/users/:id/mfa/reset", adminOnly, async (req, reply) => {
     const params = Id.safeParse(req.params);
-    if (!params.success || !EmptyBody.safeParse(req.body).success) return invalid(reply);
+    const body = ResetMfa.safeParse(req.body);
+    if (!params.success || !body.success) return invalid(reply);
     return forTarget(req, reply, params.data.id, false, async (tx, actor, target) => {
+      if (body.data.currentPassword && !(await checkPassword(tx, actor, body.data.currentPassword,
+        config.loginLockout ? config.accountFailureLimit : 0))) {
+        reply.code(403);
+        return { message: "Current password is wrong" };
+      }
       await clearMfa(tx, target.id);
       await revokeUserSessions(tx, target, "mfa_reset", revocationContext(req, actor));
       await audit(tx, actor, "user.mfa_reset", { id: target.id, email: target.email }, req.ip);

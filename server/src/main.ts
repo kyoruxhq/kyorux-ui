@@ -9,7 +9,7 @@ const config = loadConfig();
 const db = createDb(config.databaseUrl);
 await migrate(db);
 await bootstrapAdmin(db, config.bootstrapAdmin);
-const connections = new Connections(db, config.masterKey);
+const connections = new Connections(db, config.masterKey, config.gatewayPolicy);
 const b = config.bootstrapConnection;
 await connections.bootstrap(b ? { ...b, readOnly: false } : null);
 const app = await buildApp({ config, db, connections });

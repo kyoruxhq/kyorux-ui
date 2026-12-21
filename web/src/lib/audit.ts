@@ -13,6 +13,7 @@ export type Change = { path: string; before: unknown; after: unknown };
 const VERB: Record<string, string> = {
   "entity.created": "Created", "entity.updated": "Updated", "entity.deleted": "Deleted",
   "credential.revealed": "Revealed the secret of", "target.marked": "Marked target",
+  "connection.test": "Tested connection",
   "connection.created": "Added connection", "connection.updated": "Changed connection", "connection.deleted": "Removed connection",
   "connection.grant_created": "Granted gateway access",
   "connection.grant_updated": "Changed gateway access",

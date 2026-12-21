@@ -151,7 +151,7 @@ function PluginFormBody({ conn, name, current, canWrite, isAdmin, names, fields,
   const save = useMutation({
     mutationFn: async () => {
       const r = validate(fields.root, root);
-      const c = validate(fields.config, config);
+      const c = validate(fields.config, config, currentConfig);
       setRootErrors(r); setCfgErrors(c);
       if (Object.keys(r).length + Object.keys(c).length > 0) throw new Error("Check the highlighted fields.");
       if (!editing && scope !== "global" && !scopeId) throw new Error(`Choose the ${SCOPE_LABEL[scope].toLowerCase()} the plugin applies to.`);

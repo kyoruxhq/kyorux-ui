@@ -8,7 +8,8 @@ import { z } from "zod";
 import type { Config } from "./config.js";
 import type { Db } from "./lib/db.js";
 import { audit, getSession, ROLE_RANK, type Role, type Session } from "./lib/auth.js";
-import { countEntities, createKyoruxClient, detectMode, KyoruxError, probeTokenRole, type KyoruxClient, type NodeRoot } from "./lib/kyorux.js";
+import { countEntities, createKyoruxClient, detectMode, KyoruxError, KyoruxRedirectError, probeTokenRole, type KyoruxClient, type NodeRoot } from "./lib/kyorux.js";
+import { GatewayUrl, GatewayUrlError } from "./lib/gateway-url.js";
 import type { ConnectionInput, Connections } from "./lib/connections.js";
 import { registerEntityRoutes } from "./routes/entities.js";
 import { registerOpenApiImportRoutes } from "./routes/openapi-import.js";
@@ -44,7 +45,7 @@ export async function buildApp({ config, db, connections, logStream }: AppDeps):
         },
       },
     },
-    trustProxy: true,
+    trustProxy: config.trustProxy,
   });
 
   await app.register(helmet, {
@@ -91,7 +92,7 @@ export async function buildApp({ config, db, connections, logStream }: AppDeps):
   const Pem = z.string().max(65536).refine((v) => v === "" || v.includes("-----BEGIN CERTIFICATE-----"), "must be a PEM certificate bundle");
   const ConnectionBody = z.strictObject({
     name: z.string().trim().min(1).max(64),
-    url: z.url({ protocol: /^https?$/ }),
+    url: GatewayUrl,
     env: z.string().regex(/^[a-z0-9-]{1,16}$/).default("play"),
     tlsInsecure: z.boolean().default(false),
     readOnly: z.boolean().default(false),
@@ -140,6 +141,7 @@ export async function buildApp({ config, db, connections, logStream }: AppDeps):
   };
   const kyoruxFailure = (req: FastifyRequest, reply: FastifyReply, err: unknown) => {
     req.log.warn({ err }, "Kyorux Admin API call failed");
+    if (err instanceof KyoruxRedirectError) return reply.code(err.status).send({ message: err.message });
     const status = err instanceof KyoruxError ? err.status : 0;
     return reply.code(502).send({ message: status === 401 || status === 403 ? "Kyorux rejected the connection's Admin API token" : "Kyorux Admin API unreachable" });
   };
@@ -206,23 +208,34 @@ export async function buildApp({ config, db, connections, logStream }: AppDeps):
   const testHandler = async (req: FastifyRequest, reply: FastifyReply) => {
     const body = ConnectionBody.safeParse(req.body);
     const params = IdParam.safeParse(req.params);
+    const respond = async (status: number, result: unknown) => {
+      await audit(db, req.session!.user, "connection.test", {
+        ...(params.success && { connection: { id: params.data.id } }),
+        ...(body.success && { url: body.data.url, name: body.data.name }), status,
+      }, req.ip);
+      return reply.code(status).send(result);
+    };
     if (!body.success || (req.params && Object.keys(req.params as object).length > 0 && !params.success)) {
-      return reply.code(400).send({ message: "Invalid request" });
+      return respond(400, { message: "Invalid request" });
     }
     let token = body.data.token ?? null;
     if (params.success && body.data.token === undefined) {
-      const existing = await connections.get(params.data.id);
-      if (!existing) return reply.code(404).send({ message: "Not found" });
-      if (!sameUrl(existing.url, body.data.url)) return reply.code(400).send({ message: URL_NEEDS_TOKEN });
-      token = await connections.storedToken(params.data.id);
+      const existing = await connections.storedTarget(params.data.id);
+      if (!existing) return respond(404, { message: "Not found" });
+      if (!sameUrl(existing.url, body.data.url)) return respond(400, { message: URL_NEEDS_TOKEN });
+      token = existing.token;
     }
-    const client = createKyoruxClient({ url: body.data.url, token, tlsInsecure: body.data.tlsInsecure, caPem: body.data.caPem ?? null });
+    let client: KyoruxClient | undefined;
     try {
-      return reply.send((await nodeInfo(client, req.session!.user.email)).info);
+      const url = await config.gatewayPolicy.validate(body.data.url);
+      client = createKyoruxClient({ url, token, tlsInsecure: body.data.tlsInsecure, caPem: body.data.caPem ?? null }, config.gatewayPolicy);
+      return respond(200, (await nodeInfo(client, req.session!.user.email)).info);
     } catch (err) {
-      return kyoruxFailure(req, reply, err);
+      if (err instanceof GatewayUrlError) return respond(400, { message: err.message });
+      if (err instanceof KyoruxRedirectError) return respond(err.status, { message: err.message });
+      return respond(502, { message: "Gateway connection test failed" });
     } finally {
-      await client.close();
+      await client?.close();
     }
   };
   const testLimit = { preHandler: requireRole("admin"), config: { rateLimit: { max: 20, timeWindow: "1 minute" } } };
@@ -266,9 +279,9 @@ export async function buildApp({ config, db, connections, logStream }: AppDeps):
     }
   });
 
-  registerEntityRoutes(app, { db, connections, requireRole, requireConnectionRole, kyoruxFailure });
+  registerEntityRoutes(app, { db, pluginPolicy: config.pluginPolicy, connections, requireRole, requireConnectionRole, kyoruxFailure });
   registerOpenApiImportRoutes(app, { db, connections, requireConnectionRole, nodeInfo, kyoruxFailure });
-  registerAuditRoutes(app, { db, requireRole });
+  registerAuditRoutes(app, { db, pluginPolicy: config.pluginPolicy, requireRole });
   registerMetricsRoutes(app, { db, connections, requireRole, requireConnectionRole, kyoruxFailure });
 
   if (config.staticDir) {

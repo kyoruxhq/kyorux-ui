@@ -2,6 +2,8 @@
 
 | Change | Console impact | Gateway and plugins |
 | --- | --- | --- |
+| Harden client IP handling and sign-in limits | Forwarded addresses are ignored by default. [Configure trusted proxies](../README.md#reverse-proxies-and-sign-in-limits) before upgrading behind an ingress. Migration `008_login_lockout.sql` starts existing users at zero failures and preserves sessions. Upgrade every replica for shared account lockout. | Console-only change. |
+| Harden Admin API requests | Gateway calls and metrics collection now reject all HTTP 3xx responses. Update saved connections to the final URL and supply the token again when changing the URL. | Serve the Admin API and metrics directly at the configured address. |
 | Console users, roles, and TOTP MFA | Clients signing in as an MFA-enabled user must handle the `mfaRequired` response and call `POST /api/auth/mfa` with the challenge and a code before requesting authenticated APIs. Password-only sign-in continues to return a session for accounts without MFA. Admin role changes, password resets, and MFA resets invalidate the target's active sessions and sign-in challenges. | Console authentication and user management use the KyUI database. Admin API calls, token handling, gateway versions, and plugin behavior are unchanged. |
 | Enterprise OIDC sign-in | OIDC is opt-in and requires HTTPS, a fixed callback and existing users. Local sign-in and the existing MFA API request remain available. Authentication audit consumers see session creation and logout events and should join by `detail.sessionId`. Request logs omit query strings and use server-generated UUIDs as request IDs. | The integration applies to the KyUI console. Admin API calls, gateway versions and gateway plugins keep their existing behavior. |
 | OIDC logout and password changes | The next SSO after explicitly signing out in the same browser requests provider reauthentication with `prompt=login`. The provider controls the prompt. OIDC sessions cannot use `POST /api/me/password` and receive 403. The account page uses the additive `canChangePassword` field to show the local password form. | Console-only change. |
@@ -80,3 +82,74 @@ On writable connections, applying the import creates missing entities using
 the usual permissions, production confirmation, and audit log. Repeating an
 import skips equivalent entities. In DB-less or KIC, download a declarative
 fragment to incorporate into the existing deployment configuration.
+
+## Gateway connections and account controls
+
+Use the same settings on every replica. Upgrade the server and browser assets
+together. The following defaults apply to existing deployments.
+
+### Harden gateway connection validation
+
+Use the final HTTP or HTTPS Admin API URL. A base path is supported. Remove
+credentials, queries and fragments, including empty delimiters. KyUI does
+not follow redirects. Hostnames must resolve at initial setup, save and test.
+Stored connections also pass the destination checks when used. Connection
+tests record the actor, result, connection ID when supplied and valid URL in
+the audit log.
+
+- Set `KYUI_ALLOWED_GATEWAY_ORIGINS` to comma-separated origins such as
+  `https://gateway.example.com:8444,http://localhost:8001`. Scheme and port
+  must match. Do not include base paths.
+- Set `KYUI_ALLOWED_GATEWAY_CIDRS` to comma-separated IPv4 or IPv6 networks
+  such as `10.24.0.0/16,2001:db8:42::/48`. These grants apply to all ports.
+- If either list is set, the origin must match or every resolved address must
+  be in an allowed network. With both unset, private networks and loopback
+  remain available. Limit production connections to the required gateways.
+- KyUI checks every new socket, including connections for metrics. Link-local
+  networks `169.254.0.0/16` and `fe80::/10` and infrastructure addresses
+  `fd00:ec2::254`, `100.100.100.200` and `168.63.129.16` require an explicit
+  IP origin or a dedicated CIDR. Use a /32 or /128 for a single address.
+  A hostname grant alone does not permit these addresses.
+
+### Harden account and MFA checks
+
+Migration `008_login_lockout.sql` stores a single failure count per account in
+PostgreSQL. Failed password and MFA checks share the count across replicas,
+including local sign-in, OIDC challenges, recovery codes and account
+confirmation checks. Each sign-in challenge still allows five failures.
+`KYUI_ACCOUNT_FAILURE_LIMIT` changes the threshold for temporary lockout
+(default 10). Set it to `0` or set `KYUI_LOGIN_LOCKOUT=false` on all replicas
+to use only the route and challenge limits.
+
+Send `currentPassword` for `POST /api/me/mfa/setup` and with `code` for
+`POST /api/me/mfa/confirm`. Administrators resetting another user's MFA via
+`POST /api/users/:id/mfa/reset` supply their own current KyUI password.
+This also applies to linked accounts signed in through OIDC. Use the local
+KyUI password, never the identity provider password. Set
+`KYUI_MFA_REQUIRE_PASSWORD=false` for the previous enrollment and reset
+requests. Disabling your own MFA still requires both password and code.
+
+### Harden plugin permissions and secret masking
+
+Creating or updating a restricted plugin, including toggling it on or off,
+requires the effective gateway admin role. With scoped grants enabled the
+connection grant determines this role. The default `KYUI_ADMIN_ONLY_PLUGINS`
+list covers function plugins and logging plugins with Lua settings.
+
+```text
+pre-function,post-function,serverless-functions,aws-lambda,azure-functions,file-log,http-log,tcp-log,udp-log,syslog,loggly
+```
+
+A comma-separated override replaces the entire list. Include any custom
+plugins that execute code. An explicit empty string restores editor writes.
+Editors retain deletion rights and can change services and routing. Grant
+this role only to trusted gateway operators.
+
+KyUI hides restricted plugin configurations from non-admins and in audit
+snapshots. For other configurations it masks encrypted and referenceable
+fields, common credential names, headers and query strings recursively.
+Keep the mask unchanged on edit to retain the stored value. The audit view
+also applies current name rules to earlier entries. Existing database records
+and backups remain unchanged. Review their retention and access separately.
+`KYUI_MASK_PLUGIN_FIELDS=false` restores encrypted-field-only matching for
+readable schemas. Unreadable schemas still hide the whole configuration.

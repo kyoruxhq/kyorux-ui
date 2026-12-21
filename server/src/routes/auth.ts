@@ -1,10 +1,9 @@
-import argon2 from "argon2";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { OIDC_CALLBACK_PATH, type Config } from "../config.js";
 import {
-  audit, createSession, deleteSession, revokeUserSessions, hashPassword, lockUser,
-  publicUser, sessionIsActive, sha256, token, verifyLogin, type AuthMethod, type AuthUser, type Role,
+  audit, checkFactor, checkLoginPassword, checkPassword, createSession, deleteSession, revokeUserSessions, hashPassword, lockUser,
+  publicUser, recordLoginFailure, sessionIsActive, sha256, token, type AuthMethod, type AuthUser, type Role,
 } from "../lib/auth.js";
 import { inTransaction, type Db, type Transaction } from "../lib/db.js";
 import { clearMfa, consumeMfaCode, createRecoveryCodes, matchUserTotp, totpAad } from "../lib/mfa.js";
@@ -29,7 +28,7 @@ const Login = z.strictObject({ email: z.email(), password: Password });
 const LoginToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const Challenge = z.strictObject({ challengeToken: LoginToken.optional(), code: Code });
 const PasswordChange = z.strictObject({ currentPassword: Password, newPassword: NewPassword });
-const ConfirmMfa = z.strictObject({ code: Code });
+export const CurrentPassword = z.strictObject({ currentPassword: Password });
 const DisableMfa = z.strictObject({ currentPassword: Password, code: Code });
 const ATTEMPTS = 5;
 
@@ -39,7 +38,11 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
   const invalidMfa = { message: "Invalid or expired authentication code" };
   const limited = { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } };
   const ownWrite = { ...limited, preHandler: requireRole("viewer") };
+  const SetupMfa = config.mfaRequirePassword ? CurrentPassword : CurrentPassword.partial().default({});
+  const ConfirmMfa = config.mfaRequirePassword ? DisableMfa : DisableMfa.partial({ currentPassword: true });
   const oidcUsers = new Set(config.oidc?.subjects.values());
+  const failureLimit = config.loginLockout ? config.accountFailureLimit : 0;
+  const locked = (user: AuthUser) => failureLimit > 0 && user.login_locked;
 
   const auditDetails = (req: FastifyRequest, method: AuthMethod) => ({
     method, requestId: req.id, ...(method === "oidc" ? { provider: "configured-oidc" } : {}),
@@ -50,13 +53,14 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
   async function signIn(tx: Transaction, account: AuthUser, req: FastifyRequest, method: AuthMethod, identity: ConnectionIdentity | null = null, oidcVerifiedAt: Date | null = null) {
     const user = publicUser(account);
     const session = await createSession(tx, user.id, config.sessionMaxMs, method, identity, oidcVerifiedAt);
-    await tx.query("UPDATE users SET last_login_at = clock_timestamp() WHERE id = $1", [user.id]);
+    await tx.query(`UPDATE users SET last_login_at = clock_timestamp(), failed_logins = 0,
+      last_failed_login_at = NULL, locked_until = NULL WHERE id = $1`, [user.id]);
     const detail = { ...auditDetails(req, method), sessionId: session.auditId, outcome: "success" };
     await audit(tx, user, "login", detail, req.ip);
     await audit(tx, user, "session.created", detail, req.ip);
     return { kind: "session" as const, cookie: session.cookie,
       body: { user, csrfToken: session.csrfToken, mfaEnabled: Boolean(account.totp_enabled_at),
-        canChangePassword: method === "local",
+        mfaRequirePassword: config.mfaRequirePassword, canChangePassword: method === "local",
         canRevokeSessions: user.role === "admin" && method === "local",
         ...(config.connectionScopedAccess ? { canAdminister: user.role === "admin" && method === "local" } : {}) } };
   }
@@ -95,15 +99,14 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
   app.post("/api/auth/login", limited, async (req, reply) => {
     const body = Login.safeParse(req.body);
     if (!body.success) return invalid(reply);
-    const verified = await verifyLogin(db, body.data.email, body.data.password);
-    if (!verified) {
-      await audit(db, null, "login.failed", auditFailure(req, "local", "invalid_credentials"), req.ip);
-      return reply.code(401).send(invalidLogin);
-    }
+    // Keep Argon2 outside the row lock and recheck the account before accepting the result.
+    const { account, passwordMatches } = await checkLoginPassword(db, body.data.email, body.data.password);
     const result = await inTransaction(db, async (tx) => {
-      const user = await lockUser(tx, verified.id);
-      if (!user || user.password_hash !== verified.password_hash
-          || user.sessions_revoked_at !== verified.sessions_revoked_at) {
+      const user = await lockUser(tx, account?.id ?? null);
+      const current = user && account && !locked(user) && user.password_hash === account.password_hash
+        && user.sessions_revoked_at === account.sessions_revoked_at;
+      if (!current || !passwordMatches) {
+        if (failureLimit) await recordLoginFailure(tx, current ? user : undefined, failureLimit);
         await audit(tx, null, "login.failed", auditFailure(req, "local", "invalid_credentials"), req.ip);
         reply.code(401);
         return invalidLogin;
@@ -115,11 +118,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
     return "kind" in result && result.kind === "session" ? sendSession(reply, result) : result;
   });
 
-  // Use the peer IP so an untrusted X-Forwarded-For cannot bypass this limit.
-  const mfaLimit = { config: { rateLimit: { ...limited.config.rateLimit,
-    keyGenerator: (req: FastifyRequest) => req.raw.socket.remoteAddress ?? req.ip,
-  } } };
-  app.post("/api/auth/mfa", mfaLimit, async (req, reply) => {
+  app.post("/api/auth/mfa", limited, async (req, reply) => {
     const body = Challenge.safeParse(req.body);
     if (!body.success) return invalid(reply);
     const method = body.data.challengeToken ? "local" : "oidc";
@@ -138,7 +137,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
           FROM mfa_challenges WHERE id_hash = $1 AND auth_method = $2`,
         [hash, method, String(config.oidcSessionMaxMs)])).rows[0];
 
-      if (!user || !challenge || challenge.expired || challenge.attempts >= ATTEMPTS
+      if (!user || locked(user) || !challenge || challenge.expired || challenge.attempts >= ATTEMPTS
           || (method === "oidc" && (!challenge.oidc_verified_at || !oidcUsers.has(user.id)
             || (config.connectionScopedAccess && !connectionIdentityMatches(challenge.connection_identity, config.oidc, user.id))))) {
         if (challenge?.expired) await tx.query("DELETE FROM mfa_challenges WHERE id_hash = $1", [hash]);
@@ -148,6 +147,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
       }
 
       if (!(await consumeMfaCode(tx, config.masterKey, user, body.data.code, req.ip))) {
+        if (failureLimit) await recordLoginFailure(tx, user, failureLimit);
         const attempts = challenge.attempts + 1;
         await tx.query("UPDATE mfa_challenges SET attempts = $2 WHERE id_hash = $1", [hash, attempts]);
         await audit(tx, user, "login.mfa_failed", auditFailure(req, method, "invalid_mfa_code"), req.ip);
@@ -190,7 +190,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
       return noStore(reply).redirect("/?sso=failed");
     };
     const options = {
-      config: { rateLimit: { ...mfaLimit.config.rateLimit, max: 60 } },
+      config: { rateLimit: { ...limited.config.rateLimit, max: 60 } },
       errorHandler(_error: unknown, req: FastifyRequest, reply: FastifyReply) {
         req.log.error({ reason: "oidc_request_failed" }, "OIDC sign-in failed");
         return noStore(reply).redirect("/?sso=failed");
@@ -223,6 +223,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
       const step = await inTransaction(db, async (tx) => {
         const user = await lockUser(tx, result.userId);
         if (!user) return { kind: "unlinked" } as const;
+        if (locked(user)) return { kind: "locked" } as const;
         const { rows: [timing] } = await tx.query<{ verified_at: Date; valid: boolean }>(
           "SELECT clock_timestamp() AS verified_at, ($2::timestamptz IS NULL OR $1::timestamptz > $2::timestamptz) AS valid",
           [result.startedAt, user.sessions_revoked_at]);
@@ -233,6 +234,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
         return signIn(tx, user, req, "oidc", identity, timing!.verified_at);
       });
       if (step.kind === "unlinked") return fail(req, reply, "unlinked_identity");
+      if (step.kind === "locked") return fail(req, reply, "account_locked");
       if (step.kind === "revoked") return fail(req, reply, "sign_in_revoked");
       if (step.kind === "mfa") {
         reply.setCookie(OIDC_MFA_COOKIE, step.token, { ...temporary, sameSite: "strict", path: "/api/auth/mfa" });
@@ -248,7 +250,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
     const { rows } = await db.query<{ enabled: boolean }>("SELECT totp_enabled_at IS NOT NULL AS enabled FROM users WHERE id = $1", [user.id]);
     if (!rows[0]) return reply.code(401).send({ message: "Unauthorized" });
     return { user, csrfToken, mfaEnabled: rows[0].enabled,
-      canChangePassword: req.session!.method === "local",
+      mfaRequirePassword: config.mfaRequirePassword, canChangePassword: req.session!.method === "local",
       canRevokeSessions: user.role === "admin" && req.session!.method === "local",
       ...(config.connectionScopedAccess ? { canAdminister: user.role === "admin" && req.session!.method === "local" } : {}) };
   });
@@ -260,7 +262,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
     const body = PasswordChange.safeParse(req.body);
     if (!body.success) return invalid(reply);
     return withOwnAccount(req, reply, async (tx, user, cookie) => {
-      if (!(await argon2.verify(user.password_hash, body.data.currentPassword))) {
+      if (!(await checkPassword(tx, user, body.data.currentPassword, failureLimit))) {
         reply.code(403);
         return { message: "Current password is wrong" };
       }
@@ -273,12 +275,17 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
   });
 
   app.post("/api/me/mfa/setup", ownWrite, async (req, reply) => {
-    if (!EmptyBody.safeParse(req.body).success) return invalid(reply);
+    const body = SetupMfa.safeParse(req.body);
+    if (!body.success) return invalid(reply);
     reply.header("Cache-Control", "no-store");
     return withOwnAccount(req, reply, async (tx, user) => {
       if (user.totp_enabled_at) {
         reply.code(409);
         return { message: "MFA is already enabled" };
+      }
+      if (body.data.currentPassword && !(await checkPassword(tx, user, body.data.currentPassword, failureLimit))) {
+        reply.code(403);
+        return { message: "Current password is wrong" };
       }
       const secret = generateTotpSecret();
       await tx.query("UPDATE users SET totp_secret_enc = $1 WHERE id = $2",
@@ -296,8 +303,13 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
         reply.code(409);
         return { message: "No MFA setup is pending" };
       }
-      const step = matchUserTotp(config.masterKey, user, body.data.code);
+      if (body.data.currentPassword && !(await checkPassword(tx, user, body.data.currentPassword, failureLimit))) {
+        reply.code(403);
+        return { message: "Current password is wrong" };
+      }
+      const step = locked(user) ? null : matchUserTotp(config.masterKey, user, body.data.code);
       if (step === null) {
+        if (failureLimit && !locked(user)) await recordLoginFailure(tx, user, failureLimit);
         reply.code(400);
         return { message: "Invalid authentication code" };
       }
@@ -318,11 +330,12 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, config: Config,
         reply.code(409);
         return { message: "MFA is not enabled" };
       }
-      if (!(await argon2.verify(user.password_hash, body.data.currentPassword))) {
+      if (!(await checkPassword(tx, user, body.data.currentPassword, failureLimit))) {
         reply.code(403);
         return { message: "Current password is wrong" };
       }
-      if (!(await consumeMfaCode(tx, config.masterKey, user, body.data.code, req.ip))) {
+      if (!(await checkFactor(tx, user, failureLimit,
+        () => consumeMfaCode(tx, config.masterKey, user, body.data.code, req.ip)))) {
         reply.code(403);
         return { message: "Invalid authentication or recovery code" };
       }

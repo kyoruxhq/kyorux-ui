@@ -55,10 +55,13 @@ ready() {
   echo "KYUI_MASTER_KEY=$(openssl rand -base64 32)"
   echo "KYORUX_CONSOLE_TOKEN=$token"
   echo "KYORUX_CONSOLE_TOKEN_LINE=$line"
+  gateway_origins=http://kyorux:8001
   if [[ -n "$reader_token" ]]; then
     echo "KYORUX_READER_TOKEN=$reader_token"
     echo "KYORUX_READER_TOKEN_LINE=$reader_line"
+    gateway_origins+=,http://kyorux-dbless:8001
   fi
+  echo "KYUI_ALLOWED_GATEWAY_ORIGINS=$gateway_origins"
   echo "KYORUX_IMAGE=$KYORUX_IMAGE"
   echo "KYUI_IMAGE=$LOCAL_TAG"
 } > .env

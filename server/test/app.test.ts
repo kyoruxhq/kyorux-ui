@@ -1,9 +1,12 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import dns from "node:dns/promises";
+import { vi, afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 import { loadConfig, type Config } from "../src/config.js";
 import { createDb, migrate, type Db } from "../src/lib/db.js";
 import { bootstrapAdmin, hashPassword } from "../src/lib/auth.js";
+import { createKyoruxClient } from "../src/lib/kyorux.js";
 import { Connections } from "../src/lib/connections.js";
+import { MetricsCollector } from "../src/lib/collector.js";
 import { decryptSecret, encryptSecret, parseMasterKey } from "../src/lib/secrets.js";
 import { buildApp, SESSION_COOKIE } from "../src/app.js";
 
@@ -14,6 +17,7 @@ let db: Db;
 let fakeKyorux: FastifyInstance;
 let kyoruxRequests: { url: string; headers: Record<string, unknown> }[] = [];
 let kyoruxStatus = 200;
+let redirectLocation: string | undefined;
 let kyoruxReadOnlyToken = false;
 const MASTER_KEY = Buffer.alloc(32, 7).toString("base64");
 const TOKEN = "console-token-0123456789abcdefghijklmnop";
@@ -32,7 +36,7 @@ function config(overrides: Record<string, string> = {}): Config {
 
 async function app(overrides: Record<string, string> = {}) {
   const cfg = config(overrides);
-  return buildApp({ config: cfg, db, connections: new Connections(db, cfg.masterKey) });
+  return buildApp({ config: cfg, db, connections: new Connections(db, cfg.masterKey, cfg.gatewayPolicy) });
 }
 
 async function login(a: FastifyInstance, email = ADMIN.email, password = ADMIN.password) {
@@ -45,9 +49,11 @@ beforeAll(async () => {
   fakeKyorux = Fastify();
   fakeKyorux.addHook("onRequest", async (req, reply) => {
     kyoruxRequests.push({ url: req.url, headers: req.headers });
+    if (redirectLocation) reply.header("Location", redirectLocation);
     if (kyoruxStatus !== 200) return reply.code(kyoruxStatus).send({ message: "nope" });
     if (kyoruxReadOnlyToken && req.method !== "GET") return reply.code(403).send({ message: "Forbidden" });
   });
+  fakeKyorux.get("/prefix/redirect", async (_req, reply) => reply.redirect("/status"));
   fakeKyorux.post("/schemas/services/validate", async (_req, reply) => reply.code(400).send({ message: "schema violation" }));
   fakeKyorux.get("/", async () => ({
     version: "3.9.4", hostname: "kyorux-1", node_id: "n1",
@@ -82,11 +88,19 @@ beforeEach(async () => {
   await db.query("TRUNCATE users, sessions, audit, connections CASCADE");
   await bootstrapAdmin(db, ADMIN);
   const cfg = config();
-  await new Connections(db, cfg.masterKey).bootstrap({ ...cfg.bootstrapConnection!, readOnly: false });
+  await new Connections(db, cfg.masterKey, cfg.gatewayPolicy).bootstrap({ ...cfg.bootstrapConnection!, readOnly: false });
   connId = (await db.query("SELECT id FROM connections")).rows[0].id;
 });
 
 describe("configuration", () => {
+  it("defaults to direct connections and rejects invalid proxy settings", () => {
+    expect(config().trustProxy).toBe(false);
+    for (const value of ["", "false", "0"]) expect(config({ KYUI_TRUST_PROXY: value }).trustProxy).toBe(false);
+    for (const value of ["-1", "1.5", "all", "192.0.2.0/33", "10.0.0.1,", "1, 10.0.0.1"]) {
+      expect(() => config({ KYUI_TRUST_PROXY: value })).toThrow("KYUI_TRUST_PROXY");
+    }
+  });
+
   it("refuses to start without the database URL or with half a bootstrap admin", () => {
     expect(() => loadConfig({ KYUI_MASTER_KEY: MASTER_KEY })).toThrow(/KYUI_DATABASE_URL/);
     expect(() => loadConfig({ KYUI_DATABASE_URL: "postgres://x" })).toThrow(/KYUI_MASTER_KEY/);
@@ -95,6 +109,26 @@ describe("configuration", () => {
       .toThrow(/both KYUI_BOOTSTRAP_ADMIN_EMAIL/);
     expect(() => loadConfig({ KYUI_DATABASE_URL: "postgres://x", KYUI_MASTER_KEY: MASTER_KEY,
       KYUI_BOOTSTRAP_ADMIN_EMAIL: "first@example.test", KYUI_BOOTSTRAP_ADMIN_PASSWORD: "short" })).toThrow(/at least 12/);
+  });
+
+  it("validates bootstrap URLs, literal addresses and configured allowlists", async () => {
+    for (const url of ["ftp://host", "http://user:pw@host", "http://host/?", "http://host/#",
+      "http://169.254.0.1", "http://0xa9fea9fe", "http://[::ffff:169.254.1.1]", "http://[fe80::1]",
+      "http://[fd00:ec2::254]", "http://100.100.100.200", "http://168.63.129.16"]) {
+      expect(() => config({ KYUI_KYORUX_URL: url }), url).toThrow();
+    }
+    for (const cidr of ["127.0.0.1", "10.0.0.0/33", "::/129", "bad/8", "10.0.0.0/8,"]) {
+      expect(() => config({ KYUI_ALLOWED_GATEWAY_CIDRS: cidr })).toThrow(/CIDRS/);
+    }
+    expect(() => config({ KYUI_ALLOWED_GATEWAY_ORIGINS: "https://example.test/admin" })).toThrow(/ORIGINS/);
+    const policy = config({ KYUI_ALLOWED_GATEWAY_ORIGINS: "https://example.test:8443",
+      KYUI_ALLOWED_GATEWAY_CIDRS: "127.0.0.0/8, 2001:db8::/32,169.254.12.1/32" }).gatewayPolicy;
+    expect(policy.parse("https://example.test:8443/admin").pathname).toBe("/admin");
+    expect(await policy.validate("http://[2001:db8::1]/admin/")).toBe("http://[2001:db8::1]/admin");
+    expect(await policy.validate("http://169.254.12.1")).toBe("http://169.254.12.1");
+    expect(() => policy.parse("http://169.254.12.2")).toThrow();
+    expect(() => policy.parse("http://10.0.0.1")).toThrow();
+    expect(() => config({ KYUI_ALLOWED_GATEWAY_CIDRS: "0.0.0.0/0", KYUI_KYORUX_URL: "http://169.254.1.1" })).toThrow();
   });
 
   it("refuses to start with no users and no bootstrap admin", async () => {
@@ -142,11 +176,82 @@ describe("authentication", () => {
     expect(rows[0].n).toBe(2);
   });
 
-  it("rate limits login attempts", async () => {
+  it("uses the peer for login limits and audits despite changing forwarded addresses", async () => {
     const a = await app();
-    let last = 0;
-    for (let i = 0; i < 12; i++) last = (await login(a, ADMIN.email, "wrong")).res.statusCode;
-    expect(last).toBe(429);
+    for (let i = 0; i < 11; i++) {
+      const res = await a.inject({ method: "POST", url: "/api/auth/login", remoteAddress: "192.0.2.1",
+        headers: { "x-forwarded-for": `198.51.100.${i + 1}` }, payload: { email: ADMIN.email, password: "wrong" } });
+      expect(res.statusCode).toBe(i < 10 ? 401 : 429);
+    }
+    expect((await db.query("SELECT DISTINCT client_ip FROM audit")).rows).toEqual([{ client_ip: "192.0.2.1" }]);
+  });
+
+  it.each([
+    ["10.0.0.0/24, 2001:db8::/32", "10.0.0.1", "198.51.100.1"],
+    ["10.0.0.0/24", "192.0.2.1", "192.0.2.1"],
+    ["1", "10.0.0.1", "2001:db8::1"],
+    ["2", "10.0.0.1", "198.51.100.1"],
+    ["true", "10.0.0.1", "192.0.2.70"],
+  ])("resolves the audit IP with proxy setting %s and peer %s", async (setting, remoteAddress, expected) => {
+    const a = await app({ KYUI_TRUST_PROXY: setting });
+    const res = await a.inject({ method: "POST", url: "/api/auth/login", remoteAddress,
+      headers: { "x-forwarded-for": "192.0.2.70, 198.51.100.1, 2001:db8::1" }, payload: ADMIN });
+    expect(res.statusCode).toBe(200);
+    expect((await db.query("SELECT client_ip FROM audit WHERE action = 'login'")).rows).toEqual([{ client_ip: expected }]);
+  });
+
+  it("limits MFA separately for clients behind a trusted proxy", async () => {
+    const a = await app({ KYUI_TRUST_PROXY: "10.0.0.1" });
+    const attempt = (ip: string) => a.inject({ method: "POST", url: "/api/auth/mfa", remoteAddress: "10.0.0.1",
+      headers: { "x-forwarded-for": ip }, payload: { challengeToken: "a".repeat(43), code: "invalid" } });
+    for (let i = 0; i < 10; i++) expect((await attempt("192.0.2.1")).statusCode).toBe(401);
+    expect((await attempt("192.0.2.1")).statusCode).toBe(429);
+    expect((await attempt("192.0.2.2")).statusCode).toBe(401);
+  });
+
+  it("shares failures across replicas and backs off without disclosing a locked account", async () => {
+    const first = await app();
+    const second = await app();
+    const state = async () => (await db.query(`SELECT failed_logins, locked_until,
+      extract(epoch FROM locked_until - last_failed_login_at)::int AS seconds FROM users`)).rows[0];
+    for (let i = 0; i < 5; i++) {
+      const pair = await Promise.all([login(first, ADMIN.email, "wrong"), login(second, ADMIN.email.toUpperCase(), "wrong")]);
+      expect(pair.map(({ res }) => res.statusCode)).toEqual([401, 401]);
+    }
+    const initial = await state();
+    expect(initial).toMatchObject({ failed_logins: 10, seconds: 30 });
+    const locked = await login(first);
+    const unknown = await login(second, "unknown@example.test");
+    expect(locked.res.statusCode).toBe(401);
+    expect(locked.res.statusCode).toBe(unknown.res.statusCode);
+    expect(locked.res.body).toBe(unknown.res.body);
+    expect(locked.res.headers["cache-control"]).toBe(unknown.res.headers["cache-control"]);
+    expect(locked.cookie).toBeUndefined();
+    const otherIp = await second.inject({ method: "POST", url: "/api/auth/login", remoteAddress: "192.0.2.35", payload: ADMIN });
+    expect(otherIp.statusCode).toBe(401);
+    expect(otherIp.body).toBe(unknown.res.body);
+    expect(await state()).toEqual(initial);
+
+    await db.query("UPDATE users SET locked_until = now() - interval '1 second'");
+    expect((await login(second, ADMIN.email, "wrong")).res.statusCode).toBe(401);
+    expect(await state()).toMatchObject({ failed_logins: 11, seconds: 60 });
+    await db.query("UPDATE users SET locked_until = NULL, failed_logins = 15");
+    await login(first, ADMIN.email, "wrong");
+    expect(await state()).toMatchObject({ failed_logins: 16, seconds: 900 });
+    await db.query("UPDATE users SET locked_until = now() - interval '1 second'");
+    expect((await login(first)).res.statusCode).toBe(200);
+    expect(await state()).toMatchObject({ failed_logins: 0, locked_until: null });
+  });
+
+  it("expires old failures and supports explicitly disabling account lockout", async () => {
+    await db.query("UPDATE users SET failed_logins = 9, last_failed_login_at = now() - interval '31 minutes'");
+    const a = await app();
+    await login(a, ADMIN.email, "wrong");
+    expect((await db.query("SELECT failed_logins, locked_until FROM users")).rows[0])
+      .toEqual({ failed_logins: 1, locked_until: null });
+    await db.query("UPDATE users SET locked_until = now() + interval '1 minute'");
+    const legacy = await app({ KYUI_LOGIN_LOCKOUT: "false" });
+    expect((await login(legacy)).res.statusCode).toBe(200);
   });
 
   it("works across replicas and restarts (sessions live in the database)", async () => {
@@ -215,6 +320,50 @@ describe("authorization", () => {
 });
 
 describe("dashboard", () => {
+  it("rejects Admin API redirects for reads, writes and metrics before contacting the destination", async () => {
+    const destination = Fastify();
+    let received = 0;
+    destination.addHook("onRequest", async () => { received++; });
+    const cfg = config();
+    const connections = new Connections(db, cfg.masterKey, cfg.gatewayPolicy);
+    const a = await buildApp({ config: cfg, db, connections });
+    try {
+      redirectLocation = await destination.listen({ port: 0, host: "127.0.0.1" }) + "/private-target";
+      const { cookie } = await login(a);
+      kyoruxStatus = 302;
+      const res = await a.inject({ url: `/api/connections/${connId}/dashboard`, cookies: { [SESSION_COOKIE]: cookie! } });
+      expect(res.statusCode).toBe(502);
+      expect(res.json().message).toMatch(/302.*redirect/i);
+      expect(res.body).not.toContain(redirectLocation);
+
+      const { client } = (await connections.client(connId))!;
+      kyoruxStatus = 307;
+      await expect(client.request("POST", "/services", ADMIN.email, { name: "test" }))
+        .rejects.toMatchObject({ status: 502, message: expect.stringMatching(/307.*redirect/i) });
+
+      kyoruxStatus = 308;
+      await new MetricsCollector(db, connections, a.log).collect(connId);
+      const { rows } = await db.query("SELECT last_ok, error FROM metric_status WHERE connection_id = $1", [connId]);
+      expect(rows[0].last_ok).toBeNull();
+      expect(rows[0].error).toMatch(/308.*redirect/i);
+      expect(rows[0].error).not.toContain(redirectLocation);
+      expect(kyoruxRequests.map((r) => r.url)).toEqual(["/", "/services", "/metrics"]);
+      expect(kyoruxRequests.every((r) => r.headers["kong-admin-token"] === TOKEN)).toBe(true);
+      expect(received).toBe(0);
+
+      redirectLocation = undefined;
+      for (const status of [300, 304, 399]) {
+        kyoruxStatus = status;
+        await expect(client.get("/", ADMIN.email)).rejects.toMatchObject({ status: 502 });
+      }
+    } finally {
+      redirectLocation = undefined;
+      await a.close();
+      await connections.close();
+      await destination.close();
+    }
+  });
+
   it("summarizes the Kyorux node and sends the token and the actor", async () => {
     const a = await app();
     const { cookie } = await login(a);
@@ -257,7 +406,7 @@ describe("connections", () => {
     await db.query("INSERT INTO users (email, password_hash, role) VALUES ($1, $2, $3)", [email, await hashPassword(`${role}-password-1`), role]);
     return { a, ...(await login(a, email, `${role}-password-1`)) };
   };
-  const send = (s: { a: FastifyInstance; cookie?: string; csrf?: string }, method: "POST" | "PATCH" | "DELETE", url: string, payload?: unknown) =>
+  const send = (s: { a: FastifyInstance; cookie?: string; csrf?: string }, method: "POST" | "PATCH" | "DELETE", url: string, payload?: object) =>
     s.a.inject({ method, url, cookies: { [SESSION_COOKIE]: s.cookie! }, headers: { "x-csrf-token": s.csrf! }, ...(payload === undefined ? {} : { payload }) });
   const kyoruxUrl = () => `http://127.0.0.1:${(fakeKyorux.server.address() as { port: number }).port}`;
   const body = (extra: Record<string, unknown> = {}) => ({ name: "staging", url: kyoruxUrl(), env: "work", token: "staging-token-0123456789abcdef", ...extra });
@@ -274,7 +423,7 @@ describe("connections", () => {
 
   it("creates the bootstrap connection only once", async () => {
     const cfg = config();
-    expect(await new Connections(db, cfg.masterKey).bootstrap({ ...cfg.bootstrapConnection!, readOnly: false })).toBe("exists");
+    expect(await new Connections(db, cfg.masterKey, cfg.gatewayPolicy).bootstrap({ ...cfg.bootstrapConnection!, readOnly: false })).toBe("exists");
   });
 
   it("lets only admins create, edit and delete connections", async () => {
@@ -357,6 +506,78 @@ describe("connections", () => {
     expect(d.connection.readOnly).toBe(true);
   });
 
+  it("applies the same URL rules to create, edit and both tests without auditing credentials", async () => {
+    const s = await as("admin");
+    for (const url of ["http://u:private-value@localhost", kyoruxUrl() + "/?private-value", kyoruxUrl() + "/#", "http://169.254.1.2"]) {
+      const input = body({ url });
+      expect((await send(s, "POST", "/api/connections", input)).statusCode).toBe(400);
+      expect((await send(s, "PATCH", `/api/connections/${connId}`, input)).statusCode).toBe(400);
+      expect((await send(s, "POST", "/api/connections/test", input)).statusCode).toBe(400);
+      expect((await send(s, "POST", `/api/connections/${connId}/test`, input)).statusCode).toBe(400);
+    }
+    expect(kyoruxRequests).toHaveLength(0);
+    const { rows } = await db.query("SELECT detail FROM audit WHERE action = 'connection.test'");
+    expect(rows).toHaveLength(8);
+    expect(JSON.stringify(rows)).not.toMatch(/private-value|staging-token/);
+  });
+
+  it("checks all DNS answers before saving and again on the actual socket", async () => {
+    const url = kyoruxUrl().replace("127.0.0.1", "gateway.example.test");
+    const a = await app({ KYUI_ALLOWED_GATEWAY_ORIGINS: [url, kyoruxUrl()].join(",") });
+    const s = { a, ...await login(a) };
+    const good = { address: "127.0.0.1", family: 4 };
+    const blocked = { address: "169.254.1.2", family: 4 };
+    const resolver: { lookup(host: string, options: { all: true }): Promise<typeof good[]> } = dns;
+    const lookup = vi.spyOn(resolver, "lookup");
+    try {
+      lookup.mockResolvedValueOnce([good, blocked]);
+      expect((await send(s, "POST", "/api/connections", body({ url }))).statusCode).toBe(400);
+      lookup.mockResolvedValueOnce([good]).mockResolvedValueOnce([blocked]);
+      expect((await send(s, "POST", "/api/connections/test", body({ url }))).statusCode).toBe(502);
+      expect(lookup).toHaveBeenCalledTimes(3);
+      expect(kyoruxRequests).toHaveLength(0);
+      lookup.mockResolvedValue([good]);
+      expect((await send(s, "POST", "/api/connections/test", body({ url }))).statusCode).toBe(200);
+      expect((await send(s, "POST", "/api/connections/test", body({ url: url.replace("http:", "https:") }))).statusCode).toBe(400);
+      const { rows } = await db.query("SELECT detail FROM audit WHERE action = 'connection.test' ORDER BY id");
+      expect(rows.map(r => r.detail.status)).toEqual([502, 200, 400]);
+      expect(rows[1].detail.url).toBe(url);
+      expect(JSON.stringify(rows)).not.toContain("staging-token");
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
+  it("preserves base paths and query parameters and stops redirects for JSON and text", async () => {
+    const client = createKyoruxClient({ url: kyoruxUrl() + "/prefix/", tlsInsecure: false, token: TOKEN, caPem: null },
+      config().gatewayPolicy);
+    try {
+      await expect(client.get("/redirect?size=2", ADMIN.email)).rejects.toThrow();
+      await expect(client.text("/redirect", ADMIN.email, 1024)).rejects.toThrow();
+      expect(kyoruxRequests.map(r => r.url)).toEqual(["/prefix/redirect?size=2", "/prefix/redirect"]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("keeps a replacement token bound to its destination during a stale edit", async () => {
+    const cfg = config();
+    const connections = new Connections(db, cfg.masterKey, cfg.gatewayPolicy);
+    const original = (await connections.get(connId))!;
+    const url = kyoruxUrl() + "/prefix";
+    await connections.update(connId, { ...original, url, token: "replacement" });
+    expect(await connections.update(connId, original)).toBeNull();
+    expect(await connections.storedTarget(connId)).toEqual({ url, token: "replacement" });
+  });
+
+  it("enforces new destination rules on previously stored gateways", async () => {
+    const a = await app({ KYUI_KYORUX_URL: "https://gateway.example.test", KYUI_ALLOWED_GATEWAY_ORIGINS: "https://gateway.example.test" });
+    const { cookie } = await login(a);
+    const res = await a.inject({ url: `/api/connections/${connId}/dashboard`, cookies: { [SESSION_COOKIE]: cookie! } });
+    expect(res.statusCode).toBe(400);
+    expect(kyoruxRequests).toHaveLength(0);
+  });
+
   it("tests a connection before saving it", async () => {
     const s = await as("admin");
     const res = await send(s, "POST", "/api/connections/test", body());
@@ -393,9 +614,9 @@ describe("stored token never follows a new URL", () => {
   it("refuses to test or save a changed URL without the token again", async () => {
     const a = await app();
     const { cookie, csrf } = await login(a);
-    const req = (method: "POST" | "PATCH", url: string, payload: unknown) =>
+    const req = (method: "POST" | "PATCH", url: string, payload: object) =>
       a.inject({ method, url, cookies: { [SESSION_COOKIE]: cookie! }, headers: { "x-csrf-token": csrf! }, payload });
-    const evil = { name: "default", url: "https://attacker.example.test", env: "play", tlsInsecure: false, readOnly: false };
+    const evil = { name: "default", url: "https://other-origin.example.test", env: "play", tlsInsecure: false, readOnly: false };
     kyoruxRequests = [];
     const t = await req("POST", `/api/connections/${connId}/test`, evil);
     expect(t.statusCode).toBe(400);
