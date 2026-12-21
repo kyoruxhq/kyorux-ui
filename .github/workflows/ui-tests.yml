@@ -32,7 +32,7 @@ jobs:
       COMPOSE_PROJECT_NAME: kyui-ui-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.browser }}
       KYORUX_IMAGE: ghcr.io/kyoruxhq/kyorux-gateway:main
       LOCAL_TAG: kyui:ui-${{ github.run_id }}-${{ github.run_attempt }}
-      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.1-noble
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
       KYUI_UI_MATRIX: "1"
       KYUI_UI_BROWSER: ${{ matrix.browser }}
     steps:

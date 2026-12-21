@@ -2,6 +2,10 @@
 
 | Change | Console impact | Gateway and plugins |
 | --- | --- | --- |
+| Harden sign-in failure tracking | Migration `009_login_failure_scopes.sql` separates client password, sign-in MFA and session confirmation counts. Existing sessions are preserved. Upgrade every replica together. | Console-only change. |
+| Harden upstream and transformer masking | Healthcheck headers and transformer values are hidden in entity responses and audit snapshots. Keep the redaction marker unchanged to preserve stored values on edit. | Existing gateway configurations are preserved. |
+| Harden gateway destination checks | Additional infrastructure and translated IPv6 addresses require explicit IP origins or host CIDRs. | Existing connections to those addresses require an explicit grant. |
+| Harden release publishing and verification | A published version tag can be reused only with the same digest. The signing workflow requires a version and digest, and verification checks the exact main-branch workflow identity. CI service images use pinned digests. | Existing images and gateway configurations are preserved. |
 | Harden client IP handling and sign-in limits | Forwarded addresses are ignored by default. [Configure trusted proxies](../README.md#reverse-proxies-and-sign-in-limits) before upgrading behind an ingress. Migration `008_login_lockout.sql` starts existing users at zero failures and preserves sessions. Upgrade every replica for shared account lockout. | Console-only change. |
 | Harden Admin API requests | Gateway calls and metrics collection now reject all HTTP 3xx responses. Update saved connections to the final URL and supply the token again when changing the URL. | Serve the Admin API and metrics directly at the configured address. |
 | Console users, roles, and TOTP MFA | Clients signing in as an MFA-enabled user must handle the `mfaRequired` response and call `POST /api/auth/mfa` with the challenge and a code before requesting authenticated APIs. Password-only sign-in continues to return a session for accounts without MFA. Admin role changes, password resets, and MFA resets invalidate the target's active sessions and sign-in challenges. | Console authentication and user management use the KyUI database. Admin API calls, token handling, gateway versions, and plugin behavior are unchanged. |
@@ -104,19 +108,30 @@ the audit log.
   such as `10.24.0.0/16,2001:db8:42::/48`. These grants apply to all ports.
 - If either list is set, the origin must match or every resolved address must
   be in an allowed network. With both unset, private networks and loopback
-  remain available. Limit production connections to the required gateways.
+  remain available and a startup warning is logged. Limit production
+  connections to the required gateways.
 - KyUI checks every new socket, including connections for metrics. Link-local
   networks `169.254.0.0/16` and `fe80::/10` and infrastructure addresses
-  `fd00:ec2::254`, `100.100.100.200` and `168.63.129.16` require an explicit
+  `fd00:ec2::/32`, `100.100.100.200` and `168.63.129.16` require an explicit
   IP origin or a dedicated CIDR. Use a /32 or /128 for a single address.
   A hostname grant alone does not permit these addresses.
+  The same restriction applies to IPv4 representations of these IPv4
+  destinations in IPv6, including 6to4, and to the NAT64 prefixes
+  `64:ff9b::/96` and `64:ff9b:1::/48`. Grant an exact IP origin or
+  /128 CIDR if a translated IPv6 gateway address is intentional.
 
 ### Harden account and MFA checks
 
-Migration `008_login_lockout.sql` stores a single failure count per account in
-PostgreSQL. Failed password and MFA checks share the count across replicas,
-including local sign-in, OIDC challenges, recovery codes and account
-confirmation checks. Each sign-in challenge still allows five failures.
+Migration `009_login_failure_scopes.sql` clears the previous combined failure
+counts and preserves existing sessions and enrolled MFA. Password failures
+are tracked in PostgreSQL by account and address (IPv6 /64, with mapped IPv4
+addresses normalized). Up to 128 recent addresses per account are retained
+and expired records are periodically removed. Unknown emails use a fixed
+number of anonymous counter buckets. After ten times the configured limit,
+local password requests wait one second without holding a database lock.
+SSO and session confirmation checks have independent limits. Sign-in MFA
+failures, including recovery codes, share an account limit across local
+and OIDC challenges. Each sign-in challenge still allows five failures.
 `KYUI_ACCOUNT_FAILURE_LIMIT` changes the threshold for temporary lockout
 (default 10). Set it to `0` or set `KYUI_LOGIN_LOCKOUT=false` on all replicas
 to use only the route and challenge limits.
@@ -148,8 +163,12 @@ this role only to trusted gateway operators.
 KyUI hides restricted plugin configurations from non-admins and in audit
 snapshots. For other configurations it masks encrypted and referenceable
 fields, common credential names, headers and query strings recursively.
+Request and response transformer body, URI and JSON values are also masked.
+Upstream active healthcheck headers are always masked, including when a
+connection uses a read-write token.
 Keep the mask unchanged on edit to retain the stored value. The audit view
 also applies current name rules to earlier entries. Existing database records
 and backups remain unchanged. Review their retention and access separately.
 `KYUI_MASK_PLUGIN_FIELDS=false` restores encrypted-field-only matching for
-readable schemas. Unreadable schemas still hide the whole configuration.
+readable plugin schemas, including transformer values. Unreadable schemas
+still hide the whole configuration.

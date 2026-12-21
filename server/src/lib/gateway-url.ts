@@ -11,9 +11,20 @@ export const GatewayUrl = z.string().trim().refine((value) => {
 const restricted = new BlockList();
 restricted.addSubnet("169.254.0.0", 16);
 restricted.addSubnet("fe80::", 10, "ipv6");
-restricted.addAddress("fd00:ec2::254", "ipv6");
+restricted.addSubnet("fd00:ec2::", 32, "ipv6");
+restricted.addSubnet("64:ff9b::", 96, "ipv6");
+restricted.addSubnet("64:ff9b:1::", 48, "ipv6");
 restricted.addAddress("100.100.100.200");
 restricted.addAddress("168.63.129.16");
+// IPv4-compatible, IPv4-translated and 6to4 representations of the same networks.
+for (const prefix of ["::", "::ffff:0:", "::ffff:"]) {
+  restricted.addSubnet(prefix + "a9fe:0", 112, "ipv6");
+  restricted.addAddress(prefix + "6464:64c8", "ipv6");
+  restricted.addAddress(prefix + "a83f:8110", "ipv6");
+}
+restricted.addSubnet("2002:a9fe::", 32, "ipv6");
+restricted.addSubnet("2002:6464:64c8::", 48, "ipv6");
+restricted.addSubnet("2002:a83f:8110::", 48, "ipv6");
 
 export class GatewayUrlError extends Error {
   readonly statusCode = 400;
@@ -27,6 +38,8 @@ export class GatewayPolicy {
   private origins = new Set<string>();
   private networks = new BlockList();
   private exceptions = new BlockList();
+
+  get hasAllowlist() { return this.origins.size > 0 || this.networks.rules.length > 0; }
 
   constructor(origins = "", cidrs = "") {
     for (const value of entries(origins)) {
@@ -58,7 +71,7 @@ export class GatewayPolicy {
     const origin = this.origins.has(url.origin);
     if (restricted.check(address, type)) {
       if (!(origin && isIP(host(url))) && !this.exceptions.check(address, type)) throw new GatewayUrlError();
-    } else if (!origin && (this.origins.size || this.networks.rules.length) && !this.networks.check(address, type)) {
+    } else if (!origin && this.hasAllowlist && !this.networks.check(address, type)) {
       throw new GatewayUrlError();
     }
   }

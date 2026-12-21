@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { ConnectionIdentity } from "./connection-access.js";
 import argon2 from "argon2";
 import { inTransaction, type Db, type Transaction } from "./db.js";
+import { lockoutSeconds } from "./login-failures.js";
 
 export type Role = "viewer" | "editor" | "admin";
 export const ROLE_RANK: Record<Role, number> = { viewer: 1, editor: 2, admin: 3 };
@@ -30,6 +31,8 @@ export type AuthUser = User & {
   password_hash: string;
   failed_logins: number;
   login_locked: boolean;
+  confirmation_failures: number;
+  confirmation_locked: boolean;
   sessions_revoked_at: string | null;
   totp_secret_enc: string | null;
   totp_enabled_at: Date | null;
@@ -50,9 +53,9 @@ export async function checkLoginPassword(db: Db, email: string, password: string
 
 // The caller holds the user row lock.
 export async function checkFactor(tx: Transaction, user: AuthUser, limit: number, verify: () => boolean | Promise<boolean>) {
-  if (limit && user.login_locked) return false;
+  if (limit && user.confirmation_locked) return false;
   if (await verify()) return true;
-  if (limit) await recordLoginFailure(tx, user, limit);
+  if (limit) await recordConfirmationFailure(tx, user, limit);
   return false;
 }
 
@@ -64,18 +67,28 @@ export async function lockUser(tx: Transaction, id: string | null): Promise<Auth
   const { rows } = await tx.query<AuthUser>(
     `SELECT id, email, role, password_hash, sessions_revoked_at::text, totp_secret_enc, totp_enabled_at, totp_last_step,
        CASE WHEN last_failed_login_at > clock_timestamp() - interval '30 minutes' THEN failed_logins ELSE 0 END AS failed_logins,
-       (locked_until > clock_timestamp()) IS TRUE AS login_locked
+       (locked_until > clock_timestamp()) IS TRUE AS login_locked,
+       CASE WHEN confirmation_last_failed_at > clock_timestamp() - interval '30 minutes'
+         THEN confirmation_failed_logins ELSE 0 END AS confirmation_failures,
+       (confirmation_locked_until > clock_timestamp()) IS TRUE AS confirmation_locked
      FROM users WHERE id = $1 FOR UPDATE`,
     [id]);
   return rows[0];
 }
 
-// Call under the user lock. A null ID keeps the same round trip without updating any account.
-export async function recordLoginFailure(tx: Transaction, user: AuthUser | undefined, limit: number) {
-  const failures = (user?.failed_logins ?? 0) + 1;
-  const seconds = failures < limit ? null : Math.min(900, 30 * 2 ** (failures - limit));
+// The original account columns now track only sign-in MFA failures.
+export async function recordLoginFailure(tx: Transaction, user: AuthUser, limit: number) {
+  const failures = Math.min(user.failed_logins + 1, limit + 5);
+  const seconds = lockoutSeconds(failures, limit);
   await tx.query(`UPDATE users SET failed_logins = $2, last_failed_login_at = statement_timestamp(),
-    locked_until = statement_timestamp() + $3 * interval '1 second' WHERE id = $1`, [user?.id ?? null, failures, seconds]);
+    locked_until = statement_timestamp() + $3 * interval '1 second' WHERE id = $1`, [user.id, failures, seconds]);
+}
+
+export async function recordConfirmationFailure(tx: Transaction, user: AuthUser, limit: number) {
+  const failures = Math.min(user.confirmation_failures + 1, limit + 5);
+  await tx.query(`UPDATE users SET confirmation_failed_logins = $2, confirmation_last_failed_at = statement_timestamp(),
+    confirmation_locked_until = statement_timestamp() + $3 * interval '1 second' WHERE id = $1`,
+    [user.id, failures, lockoutSeconds(failures, limit)]);
 }
 
 // Check again after locking the account in a mutation, in case another
@@ -155,8 +168,10 @@ export async function revokeUserSessions(
   context: { actor: User; requestId: string; ip: string }, exceptCookie?: string,
 ): Promise<number> {
   await tx.query("UPDATE users SET sessions_revoked_at = clock_timestamp() WHERE id = $1", [target.id]);
-  if (reason === "password_reset" || reason === "password_changed" || reason === "mfa_reset") {
-    await tx.query("UPDATE users SET failed_logins = 0, last_failed_login_at = NULL, locked_until = NULL WHERE id = $1", [target.id]);
+  if (reason === "password_reset" || reason === "password_changed" || reason === "mfa_reset" || reason === "account_deleted") {
+    await tx.query(`UPDATE users SET failed_logins = 0, last_failed_login_at = NULL, locked_until = NULL,
+      confirmation_failed_logins = 0, confirmation_last_failed_at = NULL, confirmation_locked_until = NULL WHERE id = $1`, [target.id]);
+    await tx.query("DELETE FROM password_failures WHERE account_key = $1", [target.id]);
   }
   await tx.query("DELETE FROM mfa_challenges WHERE user_id = $1", [target.id]);
   const { rowCount } = await tx.query(`

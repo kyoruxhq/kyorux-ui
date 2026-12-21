@@ -102,16 +102,27 @@ env:
     value: "192.0.2.10,2001:db8:1::/64"
 ```
 
-In addition to per-IP limits, PostgreSQL tracks failed passwords and invalid
-MFA codes across challenges and replicas. By default, ten failures lock new
-sign-ins, including SSO, and password and MFA confirmation checks for 30
-seconds. Each subsequent failure after expiry doubles
-the delay up to 15 minutes. Requests during a lock leave its deadline unchanged.
-The count resets after 30 minutes without a counted failure, a completed
-sign-in, a password change or an administrator's password or MFA reset.
-Existing sessions remain active during lockout. Set `KYUI_ACCOUNT_FAILURE_LIMIT`
-to change the threshold. Set it to `0` or set `KYUI_LOGIN_LOCKOUT=false` on
-all replicas to use only the IP and challenge limits.
+In addition to per-IP limits, PostgreSQL tracks sign-in failures across
+replicas. By default, ten incorrect passwords temporarily lock password
+sign-in for that account and client address (IPv4 address or IPv6 /64).
+After 100 counted password failures for the account, further local sign-in
+requests wait one second. A valid password from another address can still
+sign in, and SSO is independent of local password failures.
+
+Sign-in MFA codes have a separate account-wide limit shared by local and
+SSO challenges. Password and MFA confirmation checks from active sessions
+have their own limit. Temporary locks start at 30 seconds and double with
+each new counted failure after expiry, up to 15 minutes. Requests during
+a lock leave its deadline unchanged. Counts expire after 30 minutes without
+a counted failure. Password changes and administrator password or MFA resets
+clear the account's counters. A successful local password check clears its
+address count and aggregate count. Successful sign-in clears the sign-in MFA
+count. Existing sessions remain active during lockout.
+
+Set `KYUI_ACCOUNT_FAILURE_LIMIT` to change the temporary lockout threshold
+(the aggregate password delay starts at ten times that value). Set it to
+`0` or set `KYUI_LOGIN_LOCKOUT=false` on all replicas to use only the IP
+and challenge limits.
 
 ## Develop
 
@@ -183,10 +194,13 @@ Existing OIDC sessions need to sign in again after scoped mode is enabled. Addin
 Release images are signed with keyless cosign from this repository (recorded in a public transparency log). Verify one with:
 
 ```bash
-cosign verify ghcr.io/kyoruxhq/kyorux-ui:1.0.0 \
-  --certificate-identity-regexp 'https://github.com/kyoruxhq/kyorux-ui/' \
+cosign verify ghcr.io/kyoruxhq/kyorux-ui:1.0.2 \
+  --certificate-identity 'https://github.com/kyoruxhq/kyorux-ui/.github/workflows/sign-release.yml@refs/heads/main' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+Release version tags are immutable in CI. The signing workflow requires the
+published version and its matching digest and runs from the main branch.
 
 ## License
 

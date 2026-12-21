@@ -9,6 +9,7 @@ import { Connections } from "../src/lib/connections.js";
 import { MetricsCollector } from "../src/lib/collector.js";
 import { decryptSecret, encryptSecret, parseMasterKey } from "../src/lib/secrets.js";
 import { buildApp, SESSION_COOKIE } from "../src/app.js";
+import { expirePasswordFailures } from "../src/lib/login-failures.js";
 
 const DB_URL = process.env.KYUI_TEST_DATABASE_URL ?? "postgres://kyui:kyui@127.0.0.1:55432/kyui_test";
 const ADMIN = { email: "admin@example.test", password: "admin-password-123" };
@@ -85,7 +86,7 @@ beforeEach(async () => {
   kyoruxRequests = [];
   kyoruxStatus = 200;
   kyoruxReadOnlyToken = false;
-  await db.query("TRUNCATE users, sessions, audit, connections CASCADE");
+  await db.query("TRUNCATE users, sessions, audit, connections, password_failures CASCADE");
   await bootstrapAdmin(db, ADMIN);
   const cfg = config();
   await new Connections(db, cfg.masterKey, cfg.gatewayPolicy).bootstrap({ ...cfg.bootstrapConnection!, readOnly: false });
@@ -114,7 +115,9 @@ describe("configuration", () => {
   it("validates bootstrap URLs, literal addresses and configured allowlists", async () => {
     for (const url of ["ftp://host", "http://user:pw@host", "http://host/?", "http://host/#",
       "http://169.254.0.1", "http://0xa9fea9fe", "http://[::ffff:169.254.1.1]", "http://[fe80::1]",
-      "http://[fd00:ec2::254]", "http://100.100.100.200", "http://168.63.129.16"]) {
+      "http://[fd00:ec2::254]", "http://[fd00:ec2::23]", "http://[64:ff9b::169.254.169.254]",
+      "http://[64:ff9b:1::1]", "http://[::169.254.169.254]", "http://[::ffff:0:169.254.169.254]",
+      "http://[2002:a9fe:a9fe::1]", "http://100.100.100.200", "http://168.63.129.16"]) {
       expect(() => config({ KYUI_KYORUX_URL: url }), url).toThrow();
     }
     for (const cidr of ["127.0.0.1", "10.0.0.0/33", "::/129", "bad/8", "10.0.0.0/8,"]) {
@@ -129,6 +132,9 @@ describe("configuration", () => {
     expect(() => policy.parse("http://169.254.12.2")).toThrow();
     expect(() => policy.parse("http://10.0.0.1")).toThrow();
     expect(() => config({ KYUI_ALLOWED_GATEWAY_CIDRS: "0.0.0.0/0", KYUI_KYORUX_URL: "http://169.254.1.1" })).toThrow();
+    expect(() => config({ KYUI_ALLOWED_GATEWAY_CIDRS: "::/0", KYUI_KYORUX_URL: "http://[fd00:ec2::23]" })).toThrow();
+    expect(config({ KYUI_ALLOWED_GATEWAY_ORIGINS: "http://[fd00:ec2::23]", KYUI_KYORUX_URL: "http://[fd00:ec2::23]" }).bootstrapConnection).toBeTruthy();
+    expect(config({ KYUI_KYORUX_URL: "http://[::1]" }).bootstrapConnection).toBeTruthy();
   });
 
   it("refuses to start with no users and no bootstrap admin", async () => {
@@ -209,17 +215,18 @@ describe("authentication", () => {
     expect((await attempt("192.0.2.2")).statusCode).toBe(401);
   });
 
-  it("shares failures across replicas and backs off without disclosing a locked account", async () => {
+  it("shares address locks across replicas without locking the account from another address", async () => {
     const first = await app();
     const second = await app();
-    const state = async () => (await db.query(`SELECT failed_logins, locked_until,
-      extract(epoch FROM locked_until - last_failed_login_at)::int AS seconds FROM users`)).rows[0];
+    const state = async () => (await db.query(`SELECT failures, locked_until,
+      extract(epoch FROM locked_until - last_failed_at)::int AS seconds FROM password_failures
+      WHERE client = '127.0.0.1' AND account_key IN (SELECT id::text FROM users)`)).rows[0];
     for (let i = 0; i < 5; i++) {
       const pair = await Promise.all([login(first, ADMIN.email, "wrong"), login(second, ADMIN.email.toUpperCase(), "wrong")]);
       expect(pair.map(({ res }) => res.statusCode)).toEqual([401, 401]);
     }
     const initial = await state();
-    expect(initial).toMatchObject({ failed_logins: 10, seconds: 30 });
+    expect(initial).toMatchObject({ failures: 10, seconds: 30 });
     const locked = await login(first);
     const unknown = await login(second, "unknown@example.test");
     expect(locked.res.statusCode).toBe(401);
@@ -228,30 +235,70 @@ describe("authentication", () => {
     expect(locked.res.headers["cache-control"]).toBe(unknown.res.headers["cache-control"]);
     expect(locked.cookie).toBeUndefined();
     const otherIp = await second.inject({ method: "POST", url: "/api/auth/login", remoteAddress: "192.0.2.35", payload: ADMIN });
-    expect(otherIp.statusCode).toBe(401);
-    expect(otherIp.body).toBe(unknown.res.body);
+    expect(otherIp.statusCode).toBe(200);
     expect(await state()).toEqual(initial);
-
-    await db.query("UPDATE users SET locked_until = now() - interval '1 second'");
+    await db.query("UPDATE password_failures SET locked_until = now() - interval '1 second'");
     expect((await login(second, ADMIN.email, "wrong")).res.statusCode).toBe(401);
-    expect(await state()).toMatchObject({ failed_logins: 11, seconds: 60 });
-    await db.query("UPDATE users SET locked_until = NULL, failed_logins = 15");
+    expect(await state()).toMatchObject({ failures: 11, seconds: 60 });
+    await db.query("UPDATE password_failures SET locked_until = NULL, failures = 15");
     await login(first, ADMIN.email, "wrong");
-    expect(await state()).toMatchObject({ failed_logins: 16, seconds: 900 });
-    await db.query("UPDATE users SET locked_until = now() - interval '1 second'");
+    expect(await state()).toMatchObject({ failures: 15, seconds: 900 });
+    await db.query("UPDATE password_failures SET locked_until = now() - interval '1 second'");
     expect((await login(first)).res.statusCode).toBe(200);
-    expect(await state()).toMatchObject({ failed_logins: 0, locked_until: null });
+    expect(await state()).toBeUndefined();
   });
 
-  it("expires old failures and supports explicitly disabling account lockout", async () => {
-    await db.query("UPDATE users SET failed_logins = 9, last_failed_login_at = now() - interval '31 minutes'");
-    const a = await app();
-    await login(a, ADMIN.email, "wrong");
-    expect((await db.query("SELECT failed_logins, locked_until FROM users")).rows[0])
-      .toEqual({ failed_logins: 1, locked_until: null });
-    await db.query("UPDATE users SET locked_until = now() + interval '1 minute'");
+  it("slows distributed password attempts across replicas and accepts a correct password", async () => {
+    const first = await app({ KYUI_ACCOUNT_FAILURE_LIMIT: "1" });
+    const second = await app({ KYUI_ACCOUNT_FAILURE_LIMIT: "1" });
+    const attempt = (a: FastifyInstance, i: number, password: string, unknown = false) => a.inject({ method: "POST",
+      url: "/api/auth/login", remoteAddress: unknown ? `198.51.100.${i}` : `192.0.2.${i}`,
+      payload: { email: unknown ? "unknown@example.test" : ADMIN.email, password } });
+    for (let i = 1; i <= 10; i++) {
+      const replica = i % 2 ? first : second;
+      const [known, unknown] = await Promise.all([attempt(replica, i, "wrong"), attempt(replica, i, "wrong", true)]);
+      expect(known.statusCode).toBe(401);
+      expect(unknown.statusCode).toBe(401);
+      expect(known.body).toBe(unknown.body);
+    }
+    const start = performance.now();
+    const failed = await attempt(second, 11, "wrong");
+    expect(failed.statusCode).toBe(401);
+    expect(performance.now() - start).toBeGreaterThanOrEqual(950);
+    const unknownStart = performance.now();
+    const unknown = await attempt(first, 11, "wrong", true);
+    expect(unknown.statusCode).toBe(401);
+    expect(unknown.body).toBe(failed.body);
+    expect(performance.now() - unknownStart).toBeGreaterThanOrEqual(950);
+    expect((await attempt(first, 12, ADMIN.password)).statusCode).toBe(200);
+  });
+
+  it("expires old failures, normalizes IPv6 clients and supports disabling lockout", async () => {
+    const a = await app({ KYUI_ACCOUNT_FAILURE_LIMIT: "1" });
+    const attempt = (remoteAddress: string, password: string, replica = a) => replica.inject({ method: "POST",
+      url: "/api/auth/login", remoteAddress, payload: { email: ADMIN.email, password } });
+    expect((await attempt("2001:db8::1", "wrong")).statusCode).toBe(401);
+    expect((await attempt("2001:db8::2", ADMIN.password)).statusCode).toBe(401);
+    expect((await attempt("2001:db8:0:1::1", ADMIN.password)).statusCode).toBe(200);
+    expect((await attempt("192.0.2.1", "wrong")).statusCode).toBe(401);
+    expect((await attempt("::ffff:192.0.2.1", ADMIN.password)).statusCode).toBe(401);
+    await db.query("UPDATE password_failures SET last_failed_at = now() - interval '31 minutes', locked_until = now() - interval '1 second'");
+    expect((await attempt("192.0.2.1", "wrong")).statusCode).toBe(401);
+    expect((await db.query("SELECT failures FROM password_failures WHERE client = '192.0.2.1'")).rows[0].failures).toBe(1);
     const legacy = await app({ KYUI_LOGIN_LOCKOUT: "false" });
-    expect((await login(legacy)).res.statusCode).toBe(200);
+    expect((await attempt("192.0.2.1", ADMIN.password, legacy)).statusCode).toBe(200);
+    await expirePasswordFailures(db);
+    expect((await db.query("SELECT client FROM password_failures WHERE client <> ''")).rows).toEqual([{ client: "192.0.2.1" }]);
+  });
+
+  it("bounds password failure records per account", async () => {
+    const a = await app();
+    await db.query(`INSERT INTO password_failures (account_key, client, failures, last_failed_at)
+      SELECT id::text, '192.0.2.' || n, 1, now() - interval '1 minute'
+      FROM users CROSS JOIN generate_series(1, 128) n`);
+    expect((await login(a, ADMIN.email, "wrong")).res.statusCode).toBe(401);
+    expect((await db.query("SELECT count(*)::int AS count FROM password_failures WHERE client <> ''")).rows[0].count).toBe(128);
+    expect((await db.query("SELECT client FROM password_failures WHERE client = '127.0.0.1'")).rowCount).toBe(1);
   });
 
   it("works across replicas and restarts (sessions live in the database)", async () => {
@@ -526,15 +573,17 @@ describe("connections", () => {
     const a = await app({ KYUI_ALLOWED_GATEWAY_ORIGINS: [url, kyoruxUrl()].join(",") });
     const s = { a, ...await login(a) };
     const good = { address: "127.0.0.1", family: 4 };
-    const blocked = { address: "169.254.1.2", family: 4 };
+    const blocked = { address: "64:ff9b::a9fe:102", family: 6 };
     const resolver: { lookup(host: string, options: { all: true }): Promise<typeof good[]> } = dns;
     const lookup = vi.spyOn(resolver, "lookup");
     try {
-      lookup.mockResolvedValueOnce([good, blocked]);
-      expect((await send(s, "POST", "/api/connections", body({ url }))).statusCode).toBe(400);
+      for (const address of [{ address: "169.254.1.2", family: 4 }, { address: "fd00:ec2::23", family: 6 }, blocked]) {
+        lookup.mockResolvedValueOnce([good, address]);
+        expect((await send(s, "POST", "/api/connections", body({ url }))).statusCode).toBe(400);
+      }
       lookup.mockResolvedValueOnce([good]).mockResolvedValueOnce([blocked]);
       expect((await send(s, "POST", "/api/connections/test", body({ url }))).statusCode).toBe(502);
-      expect(lookup).toHaveBeenCalledTimes(3);
+      expect(lookup).toHaveBeenCalledTimes(5);
       expect(kyoruxRequests).toHaveLength(0);
       lookup.mockResolvedValue([good]);
       expect((await send(s, "POST", "/api/connections/test", body({ url }))).statusCode).toBe(200);

@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Db } from "../lib/db.js";
-import { maskPluginSnapshot, type PluginPolicy } from "../lib/entities.js";
+import { maskEntitySnapshot, type PluginPolicy } from "../lib/entities.js";
 import type { Role } from "../lib/auth.js";
 
 type Deps = {
@@ -56,9 +56,9 @@ export function registerAuditRoutes(app: FastifyInstance, { db, pluginPolicy, re
     const rows = (await db.query<Row>(sql, args)).rows;
     const page = rows.slice(0, size);
     for (const { detail } of page) {
-      if (detail.entity !== "plugins") continue;
-      detail.before = maskPluginSnapshot(detail.before, pluginPolicy);
-      detail.after = maskPluginSnapshot(detail.after, pluginPolicy);
+      if (detail.entity !== "plugins" && detail.entity !== "upstreams") continue;
+      detail.before = maskEntitySnapshot(detail.entity, detail.before, pluginPolicy);
+      detail.after = maskEntitySnapshot(detail.entity, detail.after, pluginPolicy);
     }
     return reply.send({
       data: page.map((r) => ({ id: r.id, ts: r.ts.toISOString(), user: r.user_email, action: r.action, ip: r.client_ip, detail: r.detail })),
